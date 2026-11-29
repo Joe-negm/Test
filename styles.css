@@ -236,3 +236,6 @@ h1,h2,h3,h4,.logo-title { font-family: 'Outfit', sans-serif; color: var(--navy);
 .cert-stats { margin: 0.5rem 0 0.8rem; font-weight: 800; color: var(--blue); }
 .cert-empty { text-align: center; padding: 3rem 1rem; background: var(--card); border: 2px dashed var(--border); border-radius: var(--radius); }
 @media (prefers-reduced-motion: reduce) { .podium-medal { animation: none; } .podium-card, .cert-card { transition: none; } }
+
+.explanation-box { width: 100%; padding: 0.68rem 0.85rem; margin-bottom: 0.7rem; border: 1.5px solid var(--border); border-radius: 10px; font-family: inherit; font-size: 0.95rem; resize: vertical; background: #fff; }
+.explanation-box:focus { outline: none; border-color: var(--blue); box-shadow: 0 0 0 3px rgba(29,78,216,0.12); }
