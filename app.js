@@ -124,9 +124,12 @@ async function callAiGrade(questionId, answers) {
       headers: { "Content-Type": "application/json", "Authorization": `Bearer ${token}`, "apikey": cfg.key },
       body: JSON.stringify({ question_id: questionId, student_answers: answers }),
     });
-    if (!resp.ok) return null;
+    if (!resp.ok) {
+      console.error("[ai-grade] HTTP", resp.status, await resp.text().catch(() => ""));
+      return { failed: true, status: resp.status };
+    }
     return await resp.json();
-  } catch { return null; }
+  } catch (err) { console.error("[ai-grade] network error", err); return { failed: true, status: 0 }; }
 }
 
 async function checkSessionAndBoot() {
@@ -949,7 +952,9 @@ window.handleStudentSubmitAnswer = async (e, questionId) => {
         return;
       }
     }
-    feedback.textContent = "❌ Not quite right — the AI didn't find an equivalent answer.";
+    feedback.textContent = (ai && ai.failed)
+      ? `⚠️ AI grading is unavailable right now (error ${ai.status || "network"}). Tell your teacher.`
+      : "❌ Not quite right — the AI didn't find an equivalent answer.";
     return;
   }
   feedback.classList.add("bad");
