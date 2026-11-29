@@ -31,6 +31,7 @@
 <div class="highlight-item">⚔️ <strong>1v1 Challenges:</strong> Real-time duels with question steals</div>
 <div class="highlight-item">🏁 <strong>Crossword Race:</strong> Solve 9 questions first to win 50 pts</div>
 <div class="highlight-item">🧠 <strong>AI Grading:</strong> Equivalent answers are accepted intelligently</div>
+<div class="highlight-item">📣 <strong>Earned Feed:</strong> Solve 10 questions to unlock a post!</div>
 </div>
 <button id="auth-config-trigger" class="btn-link-subtle">⚙️ Configure Supabase Connection</button>
 </div>
@@ -100,6 +101,25 @@
 </header>
 
 <div class="workspace">
+<!-- OWNER: Schools -->
+<section id="view-owner-schools" class="view-panel hidden">
+<div class="panel-header"><div><h2>🏢 School Management</h2><p>Manage all schools on the platform.</p></div></div>
+<div class="card mb-md">
+<h3>Create School</h3>
+<form id="create-school-form" class="form-row">
+<input type="text" id="new-school-name" placeholder="School Name" required style="flex:1; padding:0.68rem; border:1.5px solid var(--border); border-radius:10px;" />
+<button type="submit" class="btn btn-primary">Add School</button>
+</form>
+</div>
+<div class="card">
+<h3>All Schools</h3>
+<div class="table-responsive"><table class="data-table">
+<thead><tr><th>School Name</th><th>Teachers</th><th>Students</th><th>Actions</th></tr></thead>
+<tbody id="owner-schools-tbody"></tbody>
+</table></div>
+</div>
+</section>
+
 <!-- OWNER: Questions -->
 <section id="view-owner-questions" class="view-panel hidden">
 <div class="panel-header"><div>
@@ -188,6 +208,26 @@
 </table></div></div>
 </section>
 
+<!-- SHARED: Feed -->
+<section id="view-feed" class="view-panel hidden">
+<div class="panel-header"><div><h2>📣 Math Arena Feed</h2><p>Share your achievements and insights!</p></div></div>
+<div id="create-post-card" class="card mb-md hidden">
+<h3>Create a Post</h3>
+<p class="muted" id="post-credits-label">You have 0 posts available. Solve 10 questions to earn a post!</p>
+<form id="create-post-form">
+<div class="form-group">
+<textarea id="post-content" rows="3" placeholder="What's on your mind?" style="width:100%; padding:0.68rem; border:1.5px solid var(--border); border-radius:10px; font-family:inherit;"></textarea>
+</div>
+<div class="form-group">
+<input type="file" id="post-image-file" accept="image/*" />
+<div id="post-image-preview-wrap" class="image-preview-wrap hidden"><img id="post-image-preview" alt="Preview" /></div>
+</div>
+<button type="submit" id="submit-post-btn" class="btn btn-primary">Post</button>
+</form>
+</div>
+<div id="feed-posts-list"></div>
+</section>
+
 <!-- SHARED: AI Grading Log -->
 <section id="view-ai-grading" class="view-panel hidden">
 <div class="panel-header"><div><h2>🧠 AI Grading Log</h2><p>AI decisions when exact match failed.</p></div></div>
@@ -200,6 +240,15 @@
 <!-- TEACHER: Class -->
 <section id="view-teacher-class" class="view-panel hidden">
 <div id="teacher-trial-banner" class="trial-banner"></div>
+
+<div class="card mb-md">
+<div class="card-toolbar">
+<div><h3>🏫 Class Management</h3><p class="muted">Create classes to group your students</p></div>
+<button class="btn btn-primary btn-sm" onclick="promptCreateClass()">➕ Create Class</button>
+</div>
+<div id="teacher-classes-list" class="topics-mini-list"></div>
+</div>
+
 <div class="stats-row">
 <div class="stat-card"><span class="stat-label">My Students</span><strong id="teacher-stat-count" class="stat-value">0</strong></div>
 <div class="stat-card"><span class="stat-label">Class Average</span><strong id="teacher-stat-avg" class="stat-value text-blue">0</strong></div>
@@ -226,7 +275,7 @@
 </div>
 </div>
 <div class="table-responsive"><table class="data-table">
-<thead><tr><th>Rank</th><th>Student</th><th>Username</th><th>School</th><th>Solved</th><th>Score</th><th>Actions</th></tr></thead>
+<thead><tr><th>Rank</th><th>Student</th><th>Username</th><th>Class</th><th>Solved</th><th>Score</th><th>Actions</th></tr></thead>
 <tbody id="teacher-class-tbody"></tbody>
 </table></div>
 </div>
