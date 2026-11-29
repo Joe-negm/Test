@@ -159,6 +159,10 @@
 <label><input type="checkbox" id="q-allow-ai-grading" /> <strong>Allow AI grading for semantic equivalents</strong></label>
 </div>
 <div class="form-group">
+<label><input type="checkbox" id="q-requires-explanation" onchange="document.getElementById('q-explanation-points').classList.toggle('hidden', !this.checked)" /> <strong>Student must explain their answer (AI checks the explanation)</strong></label>
+<textarea id="q-explanation-points" rows="3" class="hidden" placeholder="Key points a correct explanation must include, one per line. e.g. Angles in a triangle add up to 180°"></textarea>
+</div>
+<div class="form-group">
 <label>Accepted Answers (one group per required answer)</label>
 <div id="answer-groups-container"></div>
 <div class="answer-group-builder">
