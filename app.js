@@ -132,6 +132,22 @@ async function callAiGrade(questionId, answers) {
   } catch (err) { console.error("[ai-grade] network error", err); return { failed: true, status: 0 }; }
 }
 
+async function callAiGradeExplanation(questionId, answers, explanation) {
+  const { data: sessionData } = await supabaseClient.auth.getSession();
+  const token = sessionData?.session?.access_token;
+  if (!token) return { failed: true, status: 401 };
+  const cfg = getSupabaseConfig();
+  try {
+    const resp = await fetch(`${cfg.url}/functions/v1/ai-grade-explanation`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Authorization": `Bearer ${token}`, "apikey": cfg.key },
+      body: JSON.stringify({ question_id: questionId, student_answers: answers, explanation }),
+    });
+    if (!resp.ok) { console.error("[ai-grade-explanation] HTTP", resp.status, await resp.text().catch(() => "")); return { failed: true, status: resp.status }; }
+    return await resp.json();
+  } catch (err) { console.error("[ai-grade-explanation] network error", err); return { failed: true, status: 0 }; }
+}
+
 async function checkSessionAndBoot() {
   const { data: { session } } = await supabaseClient.auth.getSession();
   if (!session) { showAuthView(); return; }
@@ -590,6 +606,9 @@ async function handleOwnerPublishQuestion(e) {
   if (!pendingAnswerGroups.length) return showToast("Add at least one answer group.", "error");
   const file = document.getElementById("q-image-file").files[0];
   if (!file) return showToast("Choose a question image.", "error");
+  const needsExp = document.getElementById("q-requires-explanation").checked;
+  const keyPoints = document.getElementById("q-explanation-points").value.trim();
+  if (needsExp && !keyPoints) return showToast("Write the key points a correct explanation must include.", "error");
   const btn = document.getElementById("publish-question-btn");
   btn.disabled = true; btn.textContent = "Uploading...";
   try {
@@ -606,11 +625,14 @@ async function handleOwnerPublishQuestion(e) {
       p_points: Number(document.getElementById("q-points").value) || 10,
       p_answer_groups: pendingAnswerGroups,
       p_require_multi: pendingAnswerGroups.length > 1,
-      p_allow_ai_grading: document.getElementById("q-allow-ai-grading").checked,
+      p_allow_ai_grading: document.getElementById("q-allow-ai-grading").checked || needsExp,
+      p_requires_explanation: needsExp,
+      p_explanation_key_points: needsExp ? keyPoints : null,
     });
     if (rpcErr) throw rpcErr;
     showToast("Question published!", "success");
     e.target.reset(); pendingAnswerGroups = []; renderAnswerGroups();
+    document.getElementById("q-explanation-points").classList.add("hidden");
     document.getElementById("q-image-preview-wrap").classList.add("hidden");
     await loadOwnerQuestionsView();
   } catch (err) {
@@ -912,11 +934,12 @@ function renderStudentTopicQuestions() {
             <span class="stage-tag">${escapeHtml(q.stage)}</span>
             <span class="points-tag">${solved ? "✅ Solved" : `+${q.points} pts`}</span>
             ${slots > 1 ? `<span class="stage-tag">${slots} answers</span>` : ""}
-            ${q.allow_ai_grading ? `<span class="stage-tag" style="background:#fef3c7;color:#92400e;">AI-checked</span>` : ""}
+            ${q.requires_explanation ? `<span class="stage-tag" style="background:#dbeafe;color:#1e3a8a;">✍️ Explain</span>` : q.allow_ai_grading ? `<span class="stage-tag" style="background:#fef3c7;color:#92400e;">AI-checked</span>` : ""}
           </div>
           <strong>${escapeHtml(q.title)}</strong>
           <form class="student-answer-form" onsubmit="handleStudentSubmitAnswer(event, '${q.id}')">
             ${inputs}
+            ${q.requires_explanation ? `<label class="answer-slot-label">Explain how you got your answer</label><textarea class="explanation-box" rows="3" placeholder="Write your explanation here…" ${solved ? "disabled" : ""}></textarea>` : ""}
             <button type="submit" class="btn btn-primary btn-sm" ${solved ? "disabled" : ""}>${solved ? "✅ Solved" : "Check"}</button>
           </form>
           <div id="feedback-${q.id}" class="attempt-feedback hidden"></div>
@@ -933,6 +956,31 @@ window.handleStudentSubmitAnswer = async (e, questionId) => {
   const answers = inputs.map(i => i.value.trim());
   if (answers.some(a => !a)) return showToast("Fill in every answer box.", "error");
   const payload = JSON.stringify(answers);
+
+  // "Explain your answer" questions: the AI checks the final answer AND the explanation
+  const expBox = form.querySelector("textarea.explanation-box");
+  if (expBox) {
+    const explanation = expBox.value.trim();
+    if (explanation.length < 15) return showToast("Please explain your answer in a sentence or two.", "error");
+    feedback.classList.remove("hidden", "ok", "bad"); feedback.classList.add("bad");
+    feedback.textContent = "🤖 Reading your explanation…";
+    const ai = await callAiGradeExplanation(questionId, answers, explanation);
+    if (!ai || ai.failed || !ai.ai_grading_id) {
+      feedback.textContent = ai && ai.status === 429
+        ? "⏳ Too many tries on this question. Please wait a while and try again."
+        : `⚠️ AI grading is unavailable right now (error ${(ai && ai.status) || "network"}). Tell your teacher.`;
+      return;
+    }
+    const { data: res, error: resErr } = await supabaseClient.rpc("submit_answer", { p_question_id: questionId, p_answer: payload, p_ai_grading_id: ai.ai_grading_id });
+    if (resErr) return showToast(resErr.message, "error");
+    if (res.is_correct) {
+      onCorrectAnswer(questionId, form, feedback, res);
+      if (ai.student_message) showToast(ai.student_message, "success");
+      return;
+    }
+    feedback.textContent = `❌ ${ai.student_message || "Not quite right. Check your answer and explanation."}`;
+    return;
+  }
 
   const { data, error } = await supabaseClient.rpc("submit_answer", { p_question_id: questionId, p_answer: payload });
   if (error) return showToast(error.message, "error");
