@@ -30,7 +30,7 @@
 <div class="highlight-item">🏫 <strong>School Classrooms:</strong> Teachers register students</div>
 <div class="highlight-item">⚔️ <strong>1v1 Challenges:</strong> Real-time duels with question steals</div>
 <div class="highlight-item">🏁 <strong>Crossword Race:</strong> Solve 9 questions first to win 50 pts</div>
-<div class="highlight-item">🧠 <strong>AI Grading:</strong> Equivalent answers are accepted intelligently</div>
+<div class="highlight-item">📝 <strong>Quiz Marks &amp; Reports:</strong> Teachers record marks and see each student's progress</div>
 <div class="highlight-item">📣 <strong>Earned Feed:</strong> Solve 10 questions to unlock a post!</div>
 </div>
 <button id="auth-config-trigger" class="btn-link-subtle">⚙️ Configure Supabase Connection</button>
@@ -156,11 +156,8 @@
 <div id="q-image-preview-wrap" class="image-preview-wrap hidden"><img id="q-image-preview" alt="Preview" /></div>
 </div>
 <div class="form-group">
-<label><input type="checkbox" id="q-allow-ai-grading" /> <strong>Allow AI grading for semantic equivalents</strong></label>
-</div>
-<div class="form-group">
-<label><input type="checkbox" id="q-requires-explanation" onchange="document.getElementById('q-explanation-points').classList.toggle('hidden', !this.checked)" /> <strong>Student must explain their answer (AI checks the explanation)</strong></label>
-<textarea id="q-explanation-points" rows="3" class="hidden" placeholder="Key points a correct explanation must include, one per line. e.g. Angles in a triangle add up to 180°"></textarea>
+<label for="q-image-width-cm">Real width of the picture in cm <span class="muted">(optional, makes the ruler exact)</span></label>
+<input type="number" id="q-image-width-cm" min="0.5" max="200" step="0.1" placeholder="e.g. 12" />
 </div>
 <div class="form-group">
 <label>Accepted Answers (one group per required answer)</label>
@@ -232,15 +229,6 @@
 <div id="feed-posts-list"></div>
 </section>
 
-<!-- SHARED: AI Grading Log -->
-<section id="view-ai-grading" class="view-panel hidden">
-<div class="panel-header"><div><h2>🧠 AI Grading Log</h2><p>AI decisions when exact match failed.</p></div></div>
-<div class="card"><div class="table-responsive"><table class="data-table">
-<thead><tr><th>When</th><th>Student</th><th>Question</th><th>Submitted</th><th>Correct?</th><th>Confidence</th><th>Reason</th><th>Used</th></tr></thead>
-<tbody id="ai-grading-log-tbody"></tbody>
-</table></div></div>
-</section>
-
 <!-- TEACHER: Class -->
 <section id="view-teacher-class" class="view-panel hidden">
 <div id="teacher-trial-banner" class="trial-banner"></div>
@@ -284,6 +272,48 @@
 </table></div>
 </div>
 </div>
+</section>
+
+<!-- TEACHER: Quiz marks -->
+<section id="view-teacher-marks" class="view-panel hidden">
+<div class="panel-header"><div><h2>📝 Quiz Marks</h2><p>Create a quiz, then type in each student's mark.</p></div></div>
+<div class="marks-layout">
+<div class="card">
+<h3>➕ New quiz</h3>
+<form id="quiz-create-form">
+<div class="form-group"><label for="quiz-title">Quiz title</label><input type="text" id="quiz-title" placeholder="e.g. Angles quiz" required /></div>
+<div class="form-row">
+<div class="form-group"><label for="quiz-date">Date</label><input type="date" id="quiz-date" required /></div>
+<div class="form-group"><label for="quiz-max">Out of</label><input type="number" id="quiz-max" value="20" min="1" step="0.5" required /></div>
+</div>
+<div class="form-group"><label for="quiz-class">Who took it?</label><select id="quiz-class"></select></div>
+<div class="form-group"><label for="quiz-topic">Topic <span class="muted">(optional)</span></label><select id="quiz-topic"></select></div>
+<button type="submit" class="btn btn-primary btn-block">Create quiz</button>
+</form>
+<h3 style="margin-top:1.4rem;">My quizzes</h3>
+<div id="quiz-list" class="quiz-list"></div>
+</div>
+<div class="card" id="marks-editor"><p class="muted">Create or pick a quiz to enter marks.</p></div>
+</div>
+</section>
+
+<!-- TEACHER: Reports -->
+<section id="view-teacher-reports" class="view-panel hidden">
+<div id="reports-overview">
+<div class="panel-header"><div><h2>📊 Reports &amp; Diagnostics</h2><p>Based on your students' answers on the platform and their quiz marks.</p></div>
+<button id="export-reports-btn" class="btn btn-outline btn-sm">📊 Excel</button></div>
+<div class="stats-row" id="reports-stats"></div>
+<div class="card mb-md"><h3>📚 How the class is doing by topic</h3><p class="muted" style="margin-top:0;">Share of attempts answered correctly. Weakest topics first.</p><div id="report-topic-bars"></div></div>
+<div class="card">
+<div class="card-toolbar"><div><h3>👩‍🎓 Students</h3><p class="muted">Click Report for a full picture of one student.</p></div>
+<input type="search" id="reports-search" class="search-input" placeholder="Search..." /></div>
+<div class="table-responsive"><table class="data-table">
+<thead><tr><th>Student</th><th>Class</th><th>Attempts</th><th>Accuracy</th><th>Last active</th><th>Quiz avg</th><th>Status</th><th></th></tr></thead>
+<tbody id="reports-tbody"></tbody>
+</table></div>
+</div>
+</div>
+<div id="student-report-panel" class="hidden"></div>
 </section>
 
 <!-- TEACHER: Topics -->
