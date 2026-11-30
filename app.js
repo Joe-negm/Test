@@ -3,8 +3,7 @@
 // ============================================================================
 
 const DEFAULT_SUPABASE_URL = "https://yktszhisgtrzggorhzwo.supabase.co";
-// ⚠️ REPLACE THE STRING BELOW WITH YOUR NEW PUBLISHABLE KEY (starts with sb_publishable_)
-const DEFAULT_SUPABASE_ANON_KEY = "sb_publishable_WQS-k_iXmMrlEsjt0BPETw_-TOIhemg"; 
+const DEFAULT_SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InlrdHN6aGlzZ3Ryemdnb3JoendvIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTQ4MjYzOTAsImV4cCI6MjExMDQwMjM5MH0.jKaihUD8OoFyQe7hEF8VPytPQg6PfZx0ir6rNJqEwbE";
 const STUDENT_EMAIL_DOMAIN = "student.cambridgemath.local";
 
 let supabaseClient = null;
@@ -114,41 +113,6 @@ function renderAvatarHtml(profile, size = 40) {
   return `<span style="display:inline-block;width:${size}px;height:${size}px;border-radius:50%;overflow:hidden;flex-shrink:0;">${inner}</span>`;
 }
 
-async function callAiGrade(questionId, answers) {
-  const { data: sessionData } = await supabaseClient.auth.getSession();
-  const token = sessionData?.session?.access_token;
-  if (!token) return null;
-  const cfg = getSupabaseConfig();
-  try {
-    const resp = await fetch(`${cfg.url}/functions/v1/ai-grade`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "Authorization": `Bearer ${token}`, "apikey": cfg.key },
-      body: JSON.stringify({ question_id: questionId, student_answers: answers }),
-    });
-    if (!resp.ok) {
-      console.error("[ai-grade] HTTP", resp.status, await resp.text().catch(() => ""));
-      return { failed: true, status: resp.status };
-    }
-    return await resp.json();
-  } catch (err) { console.error("[ai-grade] network error", err); return { failed: true, status: 0 }; }
-}
-
-async function callAiGradeExplanation(questionId, answers, explanation) {
-  const { data: sessionData } = await supabaseClient.auth.getSession();
-  const token = sessionData?.session?.access_token;
-  if (!token) return { failed: true, status: 401 };
-  const cfg = getSupabaseConfig();
-  try {
-    const resp = await fetch(`${cfg.url}/functions/v1/ai-grade-explanation`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "Authorization": `Bearer ${token}`, "apikey": cfg.key },
-      body: JSON.stringify({ question_id: questionId, student_answers: answers, explanation }),
-    });
-    if (!resp.ok) { console.error("[ai-grade-explanation] HTTP", resp.status, await resp.text().catch(() => "")); return { failed: true, status: resp.status }; }
-    return await resp.json();
-  } catch (err) { console.error("[ai-grade-explanation] network error", err); return { failed: true, status: 0 }; }
-}
-
 async function checkSessionAndBoot() {
   const { data: { session } } = await supabaseClient.auth.getSession();
   if (!session) { showAuthView(); return; }
@@ -193,7 +157,6 @@ async function bootRoleWorkspace() {
       { id: "owner-questions", label: "🖼️ Questions" },
       { id: "owner-teachers", label: "👩‍🏫 Teachers" },
       { id: "feed", label: "📣 Feed" },
-      { id: "ai-grading", label: "🧠 AI Grading" },
       { id: "certificates", label: "🏆 Certificates" },
       { id: "global-dashboard", label: "🌍 Global" },
     ];
@@ -201,8 +164,9 @@ async function bootRoleWorkspace() {
     tabs = [
       { id: "teacher-class", label: "🏫 Class Dashboard" },
       { id: "teacher-topics", label: "📚 Topics" },
+      { id: "teacher-marks", label: "📝 Quiz Marks" },
+      { id: "teacher-reports", label: "📊 Reports" },
       { id: "feed", label: "📣 Feed" },
-      { id: "ai-grading", label: "🧠 AI" },
       { id: "certificates", label: "🏆 Certs" },
       { id: "global-dashboard", label: "🌍 Global" },
     ];
@@ -232,9 +196,10 @@ async function switchWorkspaceView(viewId) {
   if (viewId === "owner-questions") await loadOwnerQuestionsView();
   if (viewId === "owner-teachers") await loadOwnerTeachersView();
   if (viewId === "feed") await loadFeedView();
-  if (viewId === "ai-grading") await loadAiGradingLog();
   if (viewId === "teacher-class") await loadTeacherClassView();
   if (viewId === "teacher-topics") await loadTeacherTopicsView();
+  if (viewId === "teacher-marks") await loadTeacherMarksView();
+  if (viewId === "teacher-reports") await loadTeacherReportsView();
   if (viewId === "student-practice") await loadStudentPracticeView();
   if (viewId === "challenges") await loadChallengesView();
   if (viewId === "class-dashboard") await loadStudentClassDashboard();
@@ -394,6 +359,170 @@ function openImageZoom(url) {
   document.getElementById("image-modal").classList.remove("hidden");
 }
 window.openImageZoom = openImageZoom;
+
+// --- MEASURING TOOLS: protractor + ruler over a question image ---
+(function () {
+  const NS = "http://www.w3.org/2000/svg";
+  const PR = 200;            // protractor radius in drawing units
+  const CMU = 40;            // ruler: drawing units per centimetre
+  const SCREEN_PX_PER_CM = 96 / 2.54;
+  const T = {
+    protractor: { g: null, visible: false, st: { x: 0, y: 0, rot: 0, scale: 1 } },
+    ruler:      { g: null, visible: false, st: { x: 0, y: 0, rot: 0, scale: 1 }, lenCm: 15 },
+  };
+  let modal, stage, img, svg, noteEl, drag = null, active = "protractor", widthCm = null;
+
+  const polar = (r, deg) => { const a = deg * Math.PI / 180; return [+(r * Math.cos(a)).toFixed(2), +(-r * Math.sin(a)).toFixed(2)]; };
+
+  function protractorMarkup() {
+    let s = `<path class="proto-body" d="M ${-PR} 0 A ${PR} ${PR} 0 0 1 ${PR} 0 L ${PR} 26 L ${-PR} 26 Z"/>`;
+    s += `<line class="proto-base" x1="${-PR}" y1="0" x2="${PR}" y2="0"/>`;
+    for (let d = 0; d <= 180; d++) {
+      const len = d % 10 === 0 ? 18 : d % 5 === 0 ? 12 : 6;
+      const [x1, y1] = polar(PR, d), [x2, y2] = polar(PR - len, d);
+      s += `<line class="proto-tick" x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}"/>`;
+      if (d % 10 === 0) {
+        const [tx, ty] = polar(PR - 31, d), [ix, iy] = polar(PR - 53, d);
+        s += `<text class="proto-num" transform="translate(${tx} ${ty}) rotate(${90 - d})">${d}</text>`;
+        s += `<text class="proto-num inner" transform="translate(${ix} ${iy}) rotate(${90 - d})">${180 - d}</text>`;
+      }
+    }
+    s += `<line class="proto-guide" x1="0" y1="0" x2="0" y2="-80"/>`;
+    s += `<line class="proto-cross" x1="-12" y1="0" x2="12" y2="0"/><line class="proto-cross" x1="0" y1="-12" x2="0" y2="12"/><circle class="proto-cross" cx="0" cy="0" r="4"/>`;
+    s += `<g class="proto-handle"><line x1="0" y1="${-PR}" x2="0" y2="${-PR - 15}" stroke="#0f2942"/><circle cx="0" cy="${-PR - 29}" r="14"/><text x="0" y="${-PR - 29}" class="proto-handle-icon">↻</text></g>`;
+    return s;
+  }
+
+  function rulerMarkup(lenCm) {
+    const L = lenCm * CMU;
+    let s = `<rect class="ruler-body" x="0" y="0" width="${L}" height="60" rx="4"/>`;
+    for (let mm = 0; mm <= lenCm * 10; mm++) {
+      const x = mm * (CMU / 10), len = mm % 10 === 0 ? 22 : mm % 5 === 0 ? 15 : 9;
+      s += `<line class="ruler-tick" x1="${x}" y1="0" x2="${x}" y2="${len}"/>`;
+      if (mm % 10 === 0) s += `<text class="ruler-num" x="${x}" y="36">${mm / 10}</text>`;
+    }
+    s += `<text class="ruler-unit" x="${L - 8}" y="52">cm</text>`;
+    s += `<circle class="proto-cross" cx="0" cy="0" r="4"/>`;
+    s += `<g class="proto-handle"><line x1="${L}" y1="0" x2="${L + 10}" y2="0" stroke="#0f2942"/><circle cx="${L + 24}" cy="0" r="14"/><text x="${L + 24}" y="0" class="proto-handle-icon">↻</text></g>`;
+    return s;
+  }
+
+  const apply = (name) => { const t = T[name], s = t.st; t.g.setAttribute("transform", `translate(${s.x} ${s.y}) rotate(${s.rot}) scale(${s.scale})`); };
+  const stageRect = () => stage.getBoundingClientRect();
+  function fit() { const r = stageRect(); svg.setAttribute("viewBox", `0 0 ${r.width} ${r.height}`); return r; }
+
+  function rulerScale() {
+    const r = img.getBoundingClientRect();
+    const ppc = widthCm && r.width ? r.width / widthCm : SCREEN_PX_PER_CM;   // screen pixels per real cm
+    return ppc / CMU;
+  }
+  function placeProtractor(r) {
+    const s = T.protractor.st;
+    s.scale = Math.max(0.35, Math.min(1.2, Math.min(r.width, r.height * 1.7) / 470));
+    s.x = r.width / 2; s.y = r.height * 0.8; s.rot = 0; apply("protractor");
+  }
+  function placeRuler(r) {
+    const s = T.ruler.st;
+    T.ruler.lenCm = widthCm ? Math.min(30, Math.max(5, Math.ceil(widthCm))) : 15;
+    T.ruler.g.innerHTML = rulerMarkup(T.ruler.lenCm);
+    s.scale = rulerScale();
+    s.x = widthCm ? 0 : Math.max(10, r.width * 0.04); s.y = r.height * 0.07; s.rot = 0; apply("ruler");
+    noteEl.textContent = widthCm
+      ? `Ruler is set to this picture: it is ${widthCm} cm wide.`
+      : "The teacher has not set this picture's size, so the ruler shows centimetres at normal screen size. Use it as a guide.";
+  }
+  function placeAll() {
+    const r = fit();
+    placeProtractor(r); placeRuler(r);
+    refreshVisibility();
+  }
+  function refreshVisibility() {
+    Object.keys(T).forEach(n => T[n].g.style.display = T[n].visible ? "" : "none");
+    modal.querySelectorAll("[data-toggle]").forEach(b => b.classList.toggle("tool-on", T[b.dataset.toggle].visible));
+    modal.querySelectorAll("[data-needs='protractor']").forEach(b => b.disabled = active !== "protractor");
+  }
+  const pt = (e) => { const r = stageRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+
+  function onDown(e) {
+    const grp = e.target.closest("[data-tool]"); if (!grp) return;
+    const name = grp.dataset.tool; active = name; svg.appendChild(T[name].g); refreshVisibility();
+    const [px, py] = pt(e), s = T[name].st;
+    drag = e.target.closest(".proto-handle") ? { name, mode: "rotate" } : { name, mode: "move", dx: px - s.x, dy: py - s.y };
+    e.preventDefault();
+  }
+  function onMove(e) {
+    if (!drag) return;
+    const [px, py] = pt(e), s = T[drag.name].st;
+    if (drag.mode === "move") { s.x = px - drag.dx; s.y = py - drag.dy; }
+    else s.rot = Math.atan2(py - s.y, px - s.x) * 180 / Math.PI + (drag.name === "protractor" ? 90 : 0);
+    apply(drag.name);
+  }
+  const onUp = () => { drag = null; };
+
+  function close() { modal.classList.add("hidden"); document.removeEventListener("keydown", onKey); }
+  function onKey(e) {
+    if (e.key === "Escape") return close();
+    const s = T[active].st, step = e.shiftKey ? 1 : 5;
+    const k = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }[e.key];
+    if (k) { s.x += k[0]; s.y += k[1]; e.preventDefault(); }
+    else if (e.key === ",") s.rot -= 1;
+    else if (e.key === ".") s.rot += 1;
+    else return;
+    apply(active);
+  }
+
+  function build() {
+    modal = document.createElement("div");
+    modal.className = "proto-modal hidden";
+    modal.setAttribute("role", "dialog"); modal.setAttribute("aria-modal", "true"); modal.setAttribute("aria-label", "Measuring tools");
+    modal.innerHTML = `
+      <div class="proto-toolbar">
+        <button type="button" class="btn btn-outline btn-sm" data-toggle="protractor">📐 Protractor</button>
+        <button type="button" class="btn btn-outline btn-sm" data-toggle="ruler">📏 Ruler</button>
+        <button type="button" class="btn btn-outline btn-sm" data-act="smaller" data-needs="protractor">− Smaller</button>
+        <button type="button" class="btn btn-outline btn-sm" data-act="bigger" data-needs="protractor">+ Bigger</button>
+        <button type="button" class="btn btn-outline btn-sm" data-act="turn">⟲ Turn 90°</button>
+        <button type="button" class="btn btn-outline btn-sm" data-act="reset">Reset</button>
+        <button type="button" class="btn btn-amber btn-sm" data-act="close">Close</button>
+      </div>
+      <div class="proto-stage" id="proto-stage"><img id="proto-img" alt="Question image" draggable="false"><svg id="proto-svg" xmlns="${NS}"><g data-tool="protractor" id="tool-protractor"></g><g data-tool="ruler" id="tool-ruler"></g></svg></div>
+      <p class="proto-hint">Drag a tool to move it and drag its yellow ↻ handle to turn it. <b>Protractor:</b> put the cross on the corner of the angle, line the flat edge up with one arm and read where the other arm crosses the scale. <b>Ruler:</b> put the 0 on one end of the line, turn the ruler along the line and read the other end. Keys: arrows move, , and . turn.</p>
+      <p class="proto-hint" id="measure-note"></p>`;
+    document.body.appendChild(modal);
+    stage = modal.querySelector("#proto-stage"); img = modal.querySelector("#proto-img");
+    svg = modal.querySelector("#proto-svg"); noteEl = modal.querySelector("#measure-note");
+    T.protractor.g = modal.querySelector("#tool-protractor"); T.ruler.g = modal.querySelector("#tool-ruler");
+    T.protractor.g.innerHTML = protractorMarkup();
+
+    modal.querySelector(".proto-toolbar").addEventListener("click", (e) => {
+      const b = e.target.closest("button"); if (!b) return;
+      if (b.dataset.toggle) { const n = b.dataset.toggle; T[n].visible = !T[n].visible; if (T[n].visible) { active = n; svg.appendChild(T[n].g); } refreshVisibility(); return; }
+      const act = b.dataset.act;
+      if (act === "close") close();
+      else if (act === "reset") placeAll();
+      else if (act === "turn") { T[active].st.rot += 90; apply(active); }
+      else if (active === "protractor") { const s = T.protractor.st; s.scale = Math.max(0.3, Math.min(2.5, s.scale * (act === "bigger" ? 1.12 : 1 / 1.12))); apply("protractor"); }
+    });
+    stage.addEventListener("pointerdown", onDown);
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
+    window.addEventListener("resize", () => { if (!modal.classList.contains("hidden")) placeAll(); });
+  }
+
+  window.openMeasure = function (url, tool, widthInCm) {
+    if (!modal) build();
+    widthCm = Number(widthInCm) > 0 ? Number(widthInCm) : null;
+    T.protractor.visible = tool === "protractor"; T.ruler.visible = tool === "ruler"; active = tool === "ruler" ? "ruler" : "protractor";
+    modal.classList.remove("hidden");
+    document.addEventListener("keydown", onKey);
+    img.onload = placeAll;
+    img.src = url;
+    if (img.complete && img.naturalWidth) placeAll();
+  };
+  window.openProtractor = (url, w) => window.openMeasure(url, "protractor", w);
+  window.openRuler = (url, w) => window.openMeasure(url, "ruler", w);
+})();
 
 // --- ANSWER GROUPS ---
 function renderAnswerGroups() {
@@ -607,9 +736,9 @@ async function handleOwnerPublishQuestion(e) {
   if (!pendingAnswerGroups.length) return showToast("Add at least one answer group.", "error");
   const file = document.getElementById("q-image-file").files[0];
   if (!file) return showToast("Choose a question image.", "error");
-  const needsExp = document.getElementById("q-requires-explanation").checked;
-  const keyPoints = document.getElementById("q-explanation-points").value.trim();
-  if (needsExp && !keyPoints) return showToast("Write the key points a correct explanation must include.", "error");
+  const widthRaw = document.getElementById("q-image-width-cm").value.trim();
+  const widthCm = widthRaw === "" ? null : Number(widthRaw);
+  if (widthCm !== null && !(widthCm > 0)) return showToast("Picture width must be a positive number of cm.", "error");
   const btn = document.getElementById("publish-question-btn");
   btn.disabled = true; btn.textContent = "Uploading...";
   try {
@@ -626,14 +755,11 @@ async function handleOwnerPublishQuestion(e) {
       p_points: Number(document.getElementById("q-points").value) || 10,
       p_answer_groups: pendingAnswerGroups,
       p_require_multi: pendingAnswerGroups.length > 1,
-      p_allow_ai_grading: document.getElementById("q-allow-ai-grading").checked || needsExp,
-      p_requires_explanation: needsExp,
-      p_explanation_key_points: needsExp ? keyPoints : null,
+      p_image_width_cm: widthCm,
     });
     if (rpcErr) throw rpcErr;
     showToast("Question published!", "success");
     e.target.reset(); pendingAnswerGroups = []; renderAnswerGroups();
-    document.getElementById("q-explanation-points").classList.add("hidden");
     document.getElementById("q-image-preview-wrap").classList.add("hidden");
     await loadOwnerQuestionsView();
   } catch (err) {
@@ -662,23 +788,27 @@ function renderOwnerQuestions() {
           <div class="question-meta">
             <span class="stage-tag">${escapeHtml(q.stage)}</span>
             <span class="points-tag">${q.points} pts</span>
-            ${q.allow_ai_grading ? `<span class="stage-tag" style="background:#fef3c7;color:#92400e;">AI-graded</span>` : ""}
+            ${q.image_width_cm ? `<span class="stage-tag">📏 ${Number(q.image_width_cm)} cm wide</span>` : ""}
           </div>
           <strong>${escapeHtml(q.title)}</strong>
           <small class="muted">${topic ? escapeHtml(topic.name) : ""}</small>
           <div class="group-preview">${groups}</div>
           <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;">
-            <button class="btn btn-outline btn-sm" onclick="toggleAiGrading('${q.id}', ${!q.allow_ai_grading})">${q.allow_ai_grading ? "Disable AI" : "Enable AI"}</button>
+            <button class="btn btn-outline btn-sm" onclick="setQuestionScale('${q.id}', ${q.image_width_cm || "null"})">📏 Set picture width</button>
             <button class="btn btn-danger btn-sm" onclick="deleteQuestion('${q.id}')">Delete</button>
           </div>
         </div>
       </div>`;
   }).join("");
 }
-window.toggleAiGrading = async (id, allow) => {
-  const { error } = await supabaseClient.from("questions").update({ allow_ai_grading: allow }).eq("id", id);
+window.setQuestionScale = async (id, current) => {
+  const v = prompt("Real width of this picture in cm (leave empty to clear):", current || "");
+  if (v === null) return;
+  const num = v.trim() === "" ? null : Number(v);
+  if (num !== null && !(num > 0)) return showToast("Enter a positive number.", "error");
+  const { error } = await supabaseClient.from("questions").update({ image_width_cm: num }).eq("id", id);
   if (error) return showToast(error.message, "error");
-  showToast(allow ? "AI enabled." : "AI disabled.", "success");
+  showToast("Picture width saved.", "success");
   await loadOwnerQuestionsView();
 };
 window.deleteQuestion = async (id) => {
@@ -724,25 +854,6 @@ window.toggleWaiveSubscription = async (id, waive) => {
   await loadOwnerTeachersView();
 };
 
-async function loadAiGradingLog() {
-  const tbody = document.getElementById("ai-grading-log-tbody");
-  if (!tbody) return;
-  tbody.innerHTML = `<tr><td colspan="8" class="muted">Loading…</td></tr>`;
-  const { data, error } = await supabaseClient.rpc("get_ai_grading_log", { p_limit: 200 });
-  if (error) { tbody.innerHTML = `<tr><td colspan="8" class="muted">${escapeHtml(error.message)}</td></tr>`; return; }
-  if (!data || !data.length) { tbody.innerHTML = `<tr><td colspan="8" class="muted">No AI gradings yet.</td></tr>`; return; }
-  tbody.innerHTML = data.map(g => `
-    <tr>
-      <td>${fmtDate(g.created_at)}</td>
-      <td>${escapeHtml(g.student_name)}</td>
-      <td>${escapeHtml(g.question_title)}</td>
-      <td><code style="font-size:0.78rem;">${escapeHtml(JSON.stringify(g.submitted_answers))}</code></td>
-      <td>${g.is_correct ? `<span class="badge badge-success">✅ Correct</span>` : `<span class="badge badge-danger">❌ Wrong</span>`}</td>
-      <td>${g.confidence != null ? Math.round(g.confidence * 100) + "%" : "—"}</td>
-      <td class="hint-cell">${escapeHtml(g.reason || "")}</td>
-      <td>${g.consumed ? "✔" : "—"}</td>
-    </tr>`).join("");
-}
 
 // --- TEACHER: CLASS MANAGEMENT ---
 async function loadTeacherClassView() {
@@ -935,13 +1046,12 @@ function renderStudentTopicQuestions() {
             <span class="stage-tag">${escapeHtml(q.stage)}</span>
             <span class="points-tag">${solved ? "✅ Solved" : `+${q.points} pts`}</span>
             ${slots > 1 ? `<span class="stage-tag">${slots} answers</span>` : ""}
-            ${q.requires_explanation ? `<span class="stage-tag" style="background:#dbeafe;color:#1e3a8a;">✍️ Explain</span>` : q.allow_ai_grading ? `<span class="stage-tag" style="background:#fef3c7;color:#92400e;">AI-checked</span>` : ""}
+                      <span class="measure-btns"><button type="button" class="btn btn-outline btn-sm" onclick="openMeasure('${escapeHtml(q.image_url)}','protractor',${q.image_width_cm || "null"})">📐 Protractor</button><button type="button" class="btn btn-outline btn-sm" onclick="openMeasure('${escapeHtml(q.image_url)}','ruler',${q.image_width_cm || "null"})">📏 Ruler</button></span>
           </div>
           <strong>${escapeHtml(q.title)}</strong>
           <form class="student-answer-form" onsubmit="handleStudentSubmitAnswer(event, '${q.id}')">
             ${inputs}
-            ${q.requires_explanation ? `<label class="answer-slot-label">Explain how you got your answer</label><textarea class="explanation-box" rows="3" placeholder="Write your explanation here…" ${solved ? "disabled" : ""}></textarea>` : ""}
-            <button type="submit" class="btn btn-primary btn-sm" ${solved ? "disabled" : ""}>${solved ? "✅ Solved" : "Check"}</button>
+                        <button type="submit" class="btn btn-primary btn-sm" ${solved ? "disabled" : ""}>${solved ? "✅ Solved" : "Check"}</button>
           </form>
           <div id="feedback-${q.id}" class="attempt-feedback hidden"></div>
         </div>
@@ -958,54 +1068,12 @@ window.handleStudentSubmitAnswer = async (e, questionId) => {
   if (answers.some(a => !a)) return showToast("Fill in every answer box.", "error");
   const payload = JSON.stringify(answers);
 
-  // "Explain your answer" questions: the AI checks the final answer AND the explanation
-  const expBox = form.querySelector("textarea.explanation-box");
-  if (expBox) {
-    const explanation = expBox.value.trim();
-    if (explanation.length < 15) return showToast("Please explain your answer in a sentence or two.", "error");
-    feedback.classList.remove("hidden", "ok", "bad"); feedback.classList.add("bad");
-    feedback.textContent = "🤖 Reading your explanation…";
-    const ai = await callAiGradeExplanation(questionId, answers, explanation);
-    if (!ai || ai.failed || !ai.ai_grading_id) {
-      feedback.textContent = ai && ai.status === 429
-        ? "⏳ Too many tries on this question. Please wait a while and try again."
-        : `⚠️ AI grading is unavailable right now (error ${(ai && ai.status) || "network"}). Tell your teacher.`;
-      return;
-    }
-    const { data: res, error: resErr } = await supabaseClient.rpc("submit_answer", { p_question_id: questionId, p_answer: payload, p_ai_grading_id: ai.ai_grading_id });
-    if (resErr) return showToast(resErr.message, "error");
-    if (res.is_correct) {
-      onCorrectAnswer(questionId, form, feedback, res);
-      if (ai.student_message) showToast(ai.student_message, "success");
-      return;
-    }
-    feedback.textContent = `❌ ${ai.student_message || "Not quite right. Check your answer and explanation."}`;
-    return;
-  }
-
   const { data, error } = await supabaseClient.rpc("submit_answer", { p_question_id: questionId, p_answer: payload });
   if (error) return showToast(error.message, "error");
 
   feedback.classList.remove("hidden", "ok", "bad");
   if (data.is_correct) { onCorrectAnswer(questionId, form, feedback, data); return; }
 
-  if (data.can_ai_grade) {
-    feedback.classList.add("bad");
-    feedback.textContent = "🤖 Checking if your answer means the same thing…";
-    const ai = await callAiGrade(questionId, answers);
-    if (ai && ai.is_correct) {
-      const { data: retry, error: retryErr } = await supabaseClient.rpc("submit_answer", { p_question_id: questionId, p_answer: payload, p_ai_grading_id: ai.ai_grading_id });
-      if (!retryErr && retry.is_correct) {
-        onCorrectAnswer(questionId, form, feedback, retry);
-        if (ai.reason) showToast(`AI accepted: ${ai.reason}`, "success");
-        return;
-      }
-    }
-    feedback.textContent = (ai && ai.failed)
-      ? `⚠️ AI grading is unavailable right now (error ${ai.status || "network"}). Tell your teacher.`
-      : "❌ Not quite right — the AI didn't find an equivalent answer.";
-    return;
-  }
   feedback.classList.add("bad");
   feedback.textContent = "❌ Not quite right — try again.";
 };
@@ -1305,7 +1373,7 @@ async function refreshChallengeRoom() {
   const profileMap = new Map((profs || []).map(p => [p.id, p]));
   const qIds = [myQId, oppQId].filter(Boolean); let qMap = new Map(); let slotMap = new Map();
   if (qIds.length) {
-    const [qsRes, slotRes] = await Promise.all([supabaseClient.from("questions").select("id, title, image_url, points, allow_ai_grading").in("id", qIds), supabaseClient.rpc("get_slot_counts_for_questions", { p_question_ids: qIds })]);
+    const [qsRes, slotRes] = await Promise.all([supabaseClient.from("questions").select("id, title, image_url, points, image_width_cm").in("id", qIds), supabaseClient.rpc("get_slot_counts_for_questions", { p_question_ids: qIds })]);
     (qsRes.data || []).forEach(q => qMap.set(q.id, q)); (slotRes.data || []).forEach(r => slotMap.set(r.question_id, Number(r.slot_count) || 0));
   }
   const myQ = qMap.get(myQId); const oppQ = qMap.get(oppQId); const mySlots = slotMap.get(myQId) ?? 0; const oppSlots = slotMap.get(oppQId) ?? 0;
@@ -1325,9 +1393,9 @@ async function refreshChallengeRoom() {
       <div class="question-meta" style="margin-bottom:0.5rem;">
         <span class="stage-tag">${escapeHtml(myQ.title)}</span><span class="points-tag">+${myQ.points} pts</span>
         ${slots > 1 ? `<span class="stage-tag">${slots} answers</span>` : ""}
-        ${myQ.allow_ai_grading ? `<span class="stage-tag" style="background:#fef3c7;color:#92400e;">AI</span>` : ""}
       </div>
       <img class="challenge-question-img" src="${escapeHtml(myQ.image_url)}" onclick="openImageZoom('${escapeHtml(myQ.image_url)}')" />
+      <div class="measure-btns" style="margin:0.4rem 0;"><button type="button" class="btn btn-outline btn-sm" onclick="openMeasure('${escapeHtml(myQ.image_url)}','protractor',${myQ.image_width_cm || "null"})">📐 Protractor</button><button type="button" class="btn btn-outline btn-sm" onclick="openMeasure('${escapeHtml(myQ.image_url)}','ruler',${myQ.image_width_cm || "null"})">📏 Ruler</button></div>
       <form class="challenge-answer-form" onsubmit="submitChallengeOwnAnswer(event)"><div style="display:flex;flex-direction:column;gap:0.5rem;width:100%;">${inputsHtml}<button type="submit">Submit</button></div></form>`;
     const newInputs = qArea.querySelectorAll(".challenge-answer-slot");
     newInputs.forEach((inp, i) => { if (prevOwnValues[i] !== undefined) inp.value = prevOwnValues[i]; });
@@ -1347,6 +1415,7 @@ async function refreshChallengeRoom() {
         ${slots > 1 ? `<span class="stage-tag">${slots} answers</span>` : ""}
       </div>
       <img class="challenge-question-img" src="${escapeHtml(oppQ.image_url)}" onclick="openImageZoom('${escapeHtml(oppQ.image_url)}')" />
+      <div class="measure-btns" style="margin:0.4rem 0;"><button type="button" class="btn btn-outline btn-sm" onclick="openMeasure('${escapeHtml(oppQ.image_url)}','protractor',${oppQ.image_width_cm || "null"})">📐 Protractor</button><button type="button" class="btn btn-outline btn-sm" onclick="openMeasure('${escapeHtml(oppQ.image_url)}','ruler',${oppQ.image_width_cm || "null"})">📏 Ruler</button></div>
       <form class="challenge-answer-form" onsubmit="submitChallengeStealAnswer(event)"><div style="display:flex;flex-direction:column;gap:0.5rem;width:100%;">${inputsHtml}<button type="submit">⚡ Steal</button></div></form>`;
     const newInputs = stealQArea.querySelectorAll(".challenge-steal-answer-slot");
     newInputs.forEach((inp, i) => { if (prevStealValues[i] !== undefined) inp.value = prevStealValues[i]; });
@@ -1394,15 +1463,6 @@ window.submitChallengeOwnAnswer = async function (e) {
   if (data.is_correct) {
     showToast(`✅ Correct! +${data.points_awarded} points`, "success"); currentProfile.score = data.new_score; document.getElementById("header-score-badge").textContent = `${data.new_score} pts`; lastChallengeSignature = null; await refreshChallengeRoom(); return;
   }
-  if (data.can_ai_grade) {
-    showToast("🤖 Checking…", "info"); const isChall = cachedChallengeRow.challenger_id === currentProfile.id;
-    const myQId = isChall ? cachedChallengeRow.challenger_question_id : cachedChallengeRow.opponent_question_id;
-    const ai = await callAiGrade(myQId, answers);
-    if (ai && ai.is_correct) {
-      const { data: retry } = await supabaseClient.rpc("submit_challenge_own_answer", { p_challenge_id: activeChallengeId, p_answer: payload, p_ai_grading_id: ai.ai_grading_id });
-      if (retry && retry.is_correct) { showToast(`AI accepted! +${retry.points_awarded} pts`, "success"); currentProfile.score = retry.new_score; document.getElementById("header-score-badge").textContent = `${retry.new_score} pts`; lastChallengeSignature = null; await refreshChallengeRoom(); return; }
-    }
-  }
   showToast("❌ Wrong — your opponent may steal.", "error"); lastChallengeSignature = null; await refreshChallengeRoom();
 };
 
@@ -1413,15 +1473,6 @@ window.submitChallengeStealAnswer = async function (e) {
   if (error) return showToast(error.message, "error");
   if (data.is_correct) {
     showToast(`⚡ STOLEN! +${data.points_awarded} points`, "success"); currentProfile.score = data.new_score; document.getElementById("header-score-badge").textContent = `${data.new_score} pts`; lastChallengeSignature = null; await refreshChallengeRoom(); return;
-  }
-  if (data.can_ai_grade) {
-    showToast("🤖 Checking…", "info"); const isChall = cachedChallengeRow.challenger_id === currentProfile.id;
-    const oppQId = isChall ? cachedChallengeRow.opponent_question_id : cachedChallengeRow.challenger_question_id;
-    const ai = await callAiGrade(oppQId, answers);
-    if (ai && ai.is_correct) {
-      const { data: retry } = await supabaseClient.rpc("submit_challenge_steal_answer", { p_challenge_id: activeChallengeId, p_answer: payload, p_ai_grading_id: ai.ai_grading_id });
-      if (retry && retry.is_correct) { showToast(`⚡ AI-approved steal! +${retry.points_awarded} pts`, "success"); currentProfile.score = retry.new_score; document.getElementById("header-score-badge").textContent = `${retry.new_score} pts`; lastChallengeSignature = null; await refreshChallengeRoom(); return; }
-    }
   }
   showToast("❌ Steal failed.", "error"); lastChallengeSignature = null; await refreshChallengeRoom();
 };
@@ -1596,3 +1647,417 @@ async function exportClassDashboardPDF() {
     showToast("PDF downloaded.", "success");
   } catch (err) { showToast("Export failed: " + err.message, "error"); }
 }
+
+
+// =====================================================================
+// --- TEACHER: QUIZ MARKS ---
+// =====================================================================
+let mkQuizzes = [], mkStudents = [], mkMarks = new Map(), mkSelectedId = null;
+const fmtNum = (n) => String(Math.round(Number(n) * 100) / 100);
+const shortDate = (iso) => iso ? new Date(iso).toLocaleDateString([], { day: "numeric", month: "short", year: "numeric" }) : "—";
+const quizStudents = (q) => q.class_id ? mkStudents.filter(s => s.class_id === q.class_id) : mkStudents;
+
+async function fetchAllMarks(quizIds) {
+  const out = [];
+  for (let from = 0; ; from += 1000) {
+    const { data, error } = await supabaseClient.from("quiz_marks").select("quiz_id, student_id, mark, note").in("quiz_id", quizIds).range(from, from + 999);
+    if (error) throw error;
+    out.push(...(data || []));
+    if (!data || data.length < 1000) break;
+  }
+  return out;
+}
+
+async function loadTeacherMarksView() {
+  const dateInput = document.getElementById("quiz-date");
+  if (!dateInput.value) dateInput.value = new Date().toISOString().slice(0, 10);
+  const [clsRes, stuRes, qzRes, topRes] = await Promise.all([
+    supabaseClient.from("classes").select("id, name").eq("teacher_id", currentProfile.id).order("name"),
+    supabaseClient.from("profiles").select("id, full_name, username, class_id").eq("role", "student").eq("teacher_id", currentProfile.id).order("full_name"),
+    supabaseClient.from("quizzes").select("*").eq("teacher_id", currentProfile.id).order("quiz_date", { ascending: false }).order("created_at", { ascending: false }),
+    supabaseClient.from("topics").select("id, name, icon").order("name"),
+  ]);
+  const err = clsRes.error || stuRes.error || qzRes.error || topRes.error;
+  if (err) return showToast(err.message.includes("quizzes") ? "Quiz tables are missing. Run 01_database.sql first." : err.message, "error");
+
+  mkStudents = stuRes.data || [];
+  mkQuizzes = qzRes.data || [];
+  document.getElementById("quiz-class").innerHTML = `<option value="">All my students</option>` + (clsRes.data || []).map(c => `<option value="${c.id}">${escapeHtml(c.name)}</option>`).join("");
+  document.getElementById("quiz-topic").innerHTML = `<option value="">No topic</option>` + (topRes.data || []).map(t => `<option value="${t.id}">${escapeHtml(t.icon || "")} ${escapeHtml(t.name)}</option>`).join("");
+
+  mkMarks = new Map();
+  if (mkQuizzes.length) {
+    try {
+      (await fetchAllMarks(mkQuizzes.map(q => q.id))).forEach(m => {
+        if (!mkMarks.has(m.quiz_id)) mkMarks.set(m.quiz_id, new Map());
+        mkMarks.get(m.quiz_id).set(m.student_id, { mark: m.mark, note: m.note });
+      });
+    } catch (e) { return showToast(e.message, "error"); }
+  }
+  if (!mkQuizzes.some(q => q.id === mkSelectedId)) mkSelectedId = mkQuizzes[0]?.id || null;
+  renderQuizList();
+  renderMarksEditor();
+}
+
+function quizStats(q) {
+  const studs = quizStudents(q), marks = mkMarks.get(q.id) || new Map();
+  const vals = studs.map(s => marks.get(s.id)?.mark).filter(v => v !== null && v !== undefined).map(Number);
+  const avg = vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : null;
+  return { entered: vals.length, total: studs.length, avg, avgPct: avg === null ? null : avg / q.max_mark * 100, hi: vals.length ? Math.max(...vals) : null, lo: vals.length ? Math.min(...vals) : null };
+}
+
+function renderQuizList() {
+  const box = document.getElementById("quiz-list");
+  if (!mkQuizzes.length) { box.innerHTML = `<p class="muted" style="font-size:0.85rem;">No quizzes yet.</p>`; return; }
+  box.innerHTML = `<button type="button" class="btn btn-outline btn-sm" onclick="exportAllMarksExcel()" style="align-self:flex-start;">📊 Export all marks</button>` + mkQuizzes.map(q => {
+    const s = quizStats(q);
+    return `<button type="button" class="quiz-item ${q.id === mkSelectedId ? "active" : ""}" onclick="selectQuiz('${q.id}')">
+      <strong>${escapeHtml(q.title)}</strong>
+      <small>${shortDate(q.quiz_date)} · out of ${fmtNum(q.max_mark)}</small>
+      <small>${s.entered}/${s.total} marked${s.avgPct !== null ? ` · avg ${Math.round(s.avgPct)}%` : ""}</small>
+    </button>`;
+  }).join("");
+}
+
+window.selectQuiz = (id) => { mkSelectedId = id; renderQuizList(); renderMarksEditor(); };
+
+function renderMarksEditor() {
+  const box = document.getElementById("marks-editor");
+  const q = mkQuizzes.find(x => x.id === mkSelectedId);
+  if (!q) { box.innerHTML = `<p class="muted">Create or pick a quiz to enter marks.</p>`; return; }
+  const studs = quizStudents(q), marks = mkMarks.get(q.id) || new Map();
+  const className = q.class_id ? (document.querySelector(`#quiz-class option[value="${q.class_id}"]`)?.textContent || "Class") : "All my students";
+  box.innerHTML = `
+    <div class="card-toolbar">
+      <div><h3>${escapeHtml(q.title)}</h3><p class="muted">${shortDate(q.quiz_date)} · ${escapeHtml(className)} · out of ${fmtNum(q.max_mark)}</p></div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <button class="btn btn-primary btn-sm" onclick="saveMarks()">💾 Save marks</button>
+        <button class="btn btn-outline btn-sm" onclick="exportQuizExcel()">📊 Excel</button>
+        <button class="btn btn-danger btn-sm" onclick="deleteQuiz('${q.id}')">Delete quiz</button>
+      </div>
+    </div>
+    <div class="marks-summary" id="marks-summary"></div>
+    ${studs.length ? `<div class="table-responsive"><table class="data-table">
+      <thead><tr><th>#</th><th>Student</th><th>Mark /${fmtNum(q.max_mark)}</th><th>%</th><th>Note</th></tr></thead>
+      <tbody>${studs.map((s, i) => {
+        const m = marks.get(s.id);
+        return `<tr data-sid="${s.id}"><td>${i + 1}</td><td>${escapeHtml(s.full_name)}</td>
+          <td><input type="number" class="mark-input" min="0" max="${q.max_mark}" step="0.5" inputmode="decimal" value="${m && m.mark !== null && m.mark !== undefined ? fmtNum(m.mark) : ""}" aria-label="Mark for ${escapeHtml(s.full_name)}" /></td>
+          <td class="mark-pct">—</td>
+          <td><input type="text" class="note-input" maxlength="120" placeholder="e.g. absent" value="${escapeHtml(m?.note || "")}" /></td></tr>`;
+      }).join("")}</tbody></table></div>
+      <p class="muted" style="font-size:0.82rem;margin-top:0.6rem;">Tip: type a mark and press Enter to jump to the next student. Leave blank if absent.</p>`
+      : `<p class="muted">No students found for this quiz. Register students or choose a different class.</p>`}`;
+
+  box.querySelectorAll(".mark-input").forEach(inp => {
+    inp.addEventListener("input", () => { refreshMarkRow(inp, q); refreshMarksSummary(q); });
+    inp.addEventListener("keydown", (e) => {
+      if (e.key !== "Enter") return;
+      e.preventDefault();
+      const all = Array.from(box.querySelectorAll(".mark-input")), nxt = all[all.indexOf(inp) + 1];
+      if (nxt) { nxt.focus(); nxt.select(); }
+    });
+    refreshMarkRow(inp, q);
+  });
+  refreshMarksSummary(q);
+}
+
+function refreshMarkRow(inp, q) {
+  const v = inp.value.trim(), cell = inp.closest("tr").querySelector(".mark-pct");
+  const n = Number(v), bad = v !== "" && !(n >= 0 && n <= q.max_mark);
+  inp.classList.toggle("bad", bad);
+  cell.textContent = v === "" || bad ? "—" : `${Math.round(n / q.max_mark * 100)}%`;
+}
+
+function refreshMarksSummary(q) {
+  const vals = Array.from(document.querySelectorAll("#marks-editor .mark-input")).map(i => i.value.trim()).filter(v => v !== "" && Number(v) >= 0 && Number(v) <= q.max_mark).map(Number);
+  const total = document.querySelectorAll("#marks-editor .mark-input").length;
+  const el = document.getElementById("marks-summary");
+  if (!vals.length) { el.innerHTML = `<span>${0}/${total} marked</span>`; return; }
+  const avg = vals.reduce((a, b) => a + b, 0) / vals.length;
+  el.innerHTML = `<span>${vals.length}/${total} marked</span><span>Average ${fmtNum(avg)} (${Math.round(avg / q.max_mark * 100)}%)</span><span>Highest ${fmtNum(Math.max(...vals))}</span><span>Lowest ${fmtNum(Math.min(...vals))}</span>`;
+}
+
+window.saveMarks = async () => {
+  const q = mkQuizzes.find(x => x.id === mkSelectedId); if (!q) return;
+  const rows = Array.from(document.querySelectorAll("#marks-editor tbody tr"));
+  const payload = []; let firstBad = null;
+  rows.forEach(tr => {
+    const inp = tr.querySelector(".mark-input"), v = inp.value.trim(), n = Number(v);
+    if (v !== "" && !(n >= 0 && n <= q.max_mark)) firstBad = firstBad || inp;
+    payload.push({ student_id: tr.dataset.sid, mark: v, note: tr.querySelector(".note-input").value.trim() });
+  });
+  if (firstBad) { firstBad.focus(); return showToast(`Marks must be between 0 and ${fmtNum(q.max_mark)}.`, "error"); }
+  const { error } = await supabaseClient.rpc("teacher_save_marks", { p_quiz_id: q.id, p_marks: payload });
+  if (error) return showToast(error.message, "error");
+  const map = new Map();
+  payload.forEach(p => map.set(p.student_id, { mark: p.mark === "" ? null : Number(p.mark), note: p.note || null }));
+  mkMarks.set(q.id, map);
+  renderQuizList();
+  showToast(`Saved marks for ${payload.length} student(s).`, "success");
+};
+
+window.deleteQuiz = async (id) => {
+  const q = mkQuizzes.find(x => x.id === id);
+  if (!q || !confirm(`Delete "${q.title}" and all its marks? This cannot be undone.`)) return;
+  const { error } = await supabaseClient.from("quizzes").delete().eq("id", id);
+  if (error) return showToast(error.message, "error");
+  showToast("Quiz deleted.", "info");
+  mkSelectedId = null;
+  await loadTeacherMarksView();
+};
+
+window.exportQuizExcel = () => {
+  const q = mkQuizzes.find(x => x.id === mkSelectedId); if (!q) return;
+  const marks = mkMarks.get(q.id) || new Map();
+  const rows = quizStudents(q).map(s => {
+    const m = marks.get(s.id), has = m && m.mark !== null && m.mark !== undefined;
+    return { Student: s.full_name, Username: s.username || "", Mark: has ? Number(m.mark) : "", "Out of": Number(q.max_mark), "%": has ? Math.round(m.mark / q.max_mark * 100) : "", Note: m?.note || "" };
+  });
+  const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows), "Marks");
+  XLSX.writeFile(wb, `marks-${q.title.replace(/[^a-z0-9]+/gi, "-")}-${q.quiz_date}.xlsx`);
+};
+
+window.exportAllMarksExcel = () => {
+  if (!mkQuizzes.length) return showToast("No quizzes yet.", "error");
+  const quizzes = [...mkQuizzes].sort((a, b) => a.quiz_date.localeCompare(b.quiz_date));
+  const rows = mkStudents.map(s => {
+    const row = { Student: s.full_name, Username: s.username || "" }, pcts = [];
+    quizzes.forEach(q => {
+      const m = mkMarks.get(q.id)?.get(s.id), has = m && m.mark !== null && m.mark !== undefined;
+      row[`${q.title} (${q.quiz_date}) /${fmtNum(q.max_mark)}`] = has ? Number(m.mark) : "";
+      if (has) pcts.push(m.mark / q.max_mark * 100);
+    });
+    row["Average %"] = pcts.length ? Math.round(pcts.reduce((a, b) => a + b, 0) / pcts.length) : "";
+    return row;
+  });
+  const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows), "All marks");
+  XLSX.writeFile(wb, `all-quiz-marks-${new Date().toISOString().slice(0, 10)}.xlsx`);
+};
+
+document.getElementById("quiz-create-form")?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  if (!isTeacherSubscriptionActive(currentProfile)) return showToast("Your trial has expired.", "error");
+  const title = document.getElementById("quiz-title").value.trim();
+  const max = Number(document.getElementById("quiz-max").value);
+  if (!title) return showToast("Enter a quiz title.", "error");
+  if (!(max > 0)) return showToast("'Out of' must be more than 0.", "error");
+  const { data, error } = await supabaseClient.from("quizzes").insert({
+    teacher_id: currentProfile.id, title, max_mark: max,
+    quiz_date: document.getElementById("quiz-date").value || new Date().toISOString().slice(0, 10),
+    class_id: document.getElementById("quiz-class").value || null,
+    topic_id: document.getElementById("quiz-topic").value || null,
+  }).select("*").single();
+  if (error) return showToast(error.message, "error");
+  mkQuizzes.unshift(data); mkSelectedId = data.id;
+  document.getElementById("quiz-title").value = "";
+  renderQuizList(); renderMarksEditor();
+  showToast("Quiz created. Enter the marks on the right.", "success");
+});
+
+
+// =====================================================================
+// --- TEACHER: REPORTS & DIAGNOSTICS ---
+// =====================================================================
+// Change these numbers to make the report stricter or kinder.
+const RPT = { minAttempts: 5, strong: 80, mid: 50, watchAcc: 65, quizLow: 50, quizWatch: 60, inactiveDays: 14 };
+let rptRows = [], rptTopics = [];
+
+const num = (v) => (v === null || v === undefined ? null : Number(v));
+const pctClass = (p, enough = true) => !enough ? "nodata" : p >= RPT.strong ? "good" : p >= RPT.mid ? "mid" : "low";
+const daysSince = (iso) => iso ? Math.floor((Date.now() - new Date(iso).getTime()) / 864e5) : null;
+const bar = (p, enough = true) => `<div class="bar-track"><div class="bar-fill ${pctClass(p, enough)}" style="width:${enough ? Math.max(2, Math.round(p)) : 100}%"></div></div>`;
+function fmtAnswer(a) { try { const v = JSON.parse(a); if (Array.isArray(v)) return v.join(", "); } catch (e) {} return String(a ?? ""); }
+
+function classifyStudent(r) {
+  const days = daysSince(r.last_active), enough = r.attempts >= RPT.minAttempts;
+  if ((r.quiz_avg_pct !== null && r.quiz_avg_pct < RPT.quizLow) || (enough && r.accuracy < RPT.mid)) return { key: "support", label: "🔴 Needs support" };
+  if (r.attempts === 0 || days === null || days > RPT.inactiveDays) return { key: "inactive", label: "💤 Inactive" };
+  if ((enough && r.accuracy < RPT.watchAcc) || (r.quiz_avg_pct !== null && r.quiz_avg_pct < RPT.quizWatch)) return { key: "watch", label: "🟠 Keep an eye" };
+  return { key: "ok", label: "🟢 On track" };
+}
+
+async function loadTeacherReportsView() {
+  closeStudentReport();
+  const tbody = document.getElementById("reports-tbody");
+  tbody.innerHTML = `<tr><td colspan="8" class="muted">Loading…</td></tr>`;
+  const [dRes, tRes] = await Promise.all([supabaseClient.rpc("teacher_class_diagnostics"), supabaseClient.rpc("teacher_class_topics")]);
+  if (dRes.error) { tbody.innerHTML = `<tr><td colspan="8" class="muted">${escapeHtml(dRes.error.message)}</td></tr>`; return; }
+  rptRows = (dRes.data || []).map(r => {
+    const attempts = Number(r.attempts), correct = Number(r.correct_attempts);
+    const row = { ...r, attempts, correct_attempts: correct, accuracy: attempts ? correct / attempts * 100 : null, quiz_avg_pct: num(r.quiz_avg_pct), quiz_count: Number(r.quiz_count) };
+    row.status = classifyStudent(row);
+    return row;
+  });
+  rptTopics = (tRes.data || []).map(t => ({ ...t, attempts: Number(t.attempts), correct_attempts: Number(t.correct_attempts), students_attempted: Number(t.students_attempted), accuracy: Number(t.attempts) ? Number(t.correct_attempts) / Number(t.attempts) * 100 : 0 }));
+  renderReportsStats(); renderTopicBars(); renderReportsTable();
+}
+
+function renderReportsStats() {
+  const n = rptRows.length, att = rptRows.reduce((a, r) => a + r.attempts, 0), cor = rptRows.reduce((a, r) => a + r.correct_attempts, 0);
+  const quiz = rptRows.filter(r => r.quiz_avg_pct !== null);
+  const support = rptRows.filter(r => r.status.key === "support").length, inactive = rptRows.filter(r => r.status.key === "inactive").length;
+  document.getElementById("reports-stats").innerHTML = `
+    <div class="stat-card"><span class="stat-label">Students</span><strong class="stat-value">${n}</strong></div>
+    <div class="stat-card"><span class="stat-label">Online accuracy</span><strong class="stat-value text-blue">${att ? Math.round(cor / att * 100) + "%" : "—"}</strong></div>
+    <div class="stat-card"><span class="stat-label">Quiz average</span><strong class="stat-value text-amber">${quiz.length ? Math.round(quiz.reduce((a, r) => a + r.quiz_avg_pct, 0) / quiz.length) + "%" : "—"}</strong></div>
+    <div class="stat-card"><span class="stat-label">Need support</span><strong class="stat-value" style="color:var(--rose)">${support}</strong><small class="muted" style="display:block;">${inactive} inactive</small></div>`;
+}
+
+function renderTopicBars() {
+  const box = document.getElementById("report-topic-bars");
+  if (!rptTopics.length) { box.innerHTML = `<p class="muted">No answers yet, so there is nothing to report.</p>`; return; }
+  const sorted = [...rptTopics].sort((a, b) => (a.attempts >= RPT.minAttempts ? 0 : 1) - (b.attempts >= RPT.minAttempts ? 0 : 1) || a.accuracy - b.accuracy);
+  box.innerHTML = sorted.map(t => {
+    const enough = t.attempts >= RPT.minAttempts;
+    return `<div class="topic-bar-row"><span>${escapeHtml(t.icon || "")} <strong>${escapeHtml(t.topic_name)}</strong></span>${bar(t.accuracy, enough)}<span class="muted" style="font-size:0.82rem;white-space:nowrap;">${enough ? Math.round(t.accuracy) + "%" : "not enough data"} · ${t.attempts} tries · ${t.students_attempted} students</span></div>`;
+  }).join("");
+}
+
+function renderReportsTable() {
+  const q = document.getElementById("reports-search").value.trim().toLowerCase();
+  const rows = rptRows.filter(r => !q || r.full_name.toLowerCase().includes(q) || (r.username || "").toLowerCase().includes(q));
+  const order = { support: 0, inactive: 1, watch: 2, ok: 3 };
+  rows.sort((a, b) => order[a.status.key] - order[b.status.key] || a.full_name.localeCompare(b.full_name));
+  const tbody = document.getElementById("reports-tbody");
+  if (!rows.length) { tbody.innerHTML = `<tr><td colspan="8" class="muted">No students.</td></tr>`; return; }
+  tbody.innerHTML = rows.map(r => {
+    const d = daysSince(r.last_active);
+    return `<tr>
+      <td><strong>${escapeHtml(r.full_name)}</strong><br><small class="muted">${escapeHtml(r.username || "")}</small></td>
+      <td>${escapeHtml(r.class_name || "—")}</td>
+      <td>${r.attempts}</td>
+      <td>${r.accuracy === null ? "—" : `<div class="acc-cell">${bar(r.accuracy, r.attempts >= RPT.minAttempts)}<span>${Math.round(r.accuracy)}%</span></div>`}</td>
+      <td>${d === null ? "Never" : d === 0 ? "Today" : d + " day" + (d === 1 ? "" : "s") + " ago"}</td>
+      <td>${r.quiz_avg_pct === null ? "—" : Math.round(r.quiz_avg_pct) + "% <small class='muted'>(" + r.quiz_count + ")</small>"}</td>
+      <td><span class="status-chip ${r.status.key}">${r.status.label}</span></td>
+      <td><button class="btn btn-outline btn-sm" onclick="openStudentReport('${r.student_id}')">Report</button></td></tr>`;
+  }).join("");
+}
+
+function buildDiagnosis(rep) {
+  const t = rep.totals, out = [];
+  const attempts = Number(t.attempts), acc = attempts ? Number(t.correct) / attempts * 100 : null;
+  const topics = (rep.topics || []).map(x => ({ ...x, attempts: Number(x.attempts), correct: Number(x.correct), acc: Number(x.attempts) ? Number(x.correct) / Number(x.attempts) * 100 : 0 }));
+  const enough = topics.filter(x => x.attempts >= RPT.minAttempts);
+  const strong = enough.filter(x => x.acc >= RPT.strong).sort((a, b) => b.acc - a.acc);
+  const weak = enough.filter(x => x.acc < RPT.mid).sort((a, b) => a.acc - b.acc);
+  const quizzes = (rep.quizzes || []).map(q => ({ ...q, pct: Number(q.pct), class_avg_pct: num(q.class_avg_pct) }));
+  const qAvg = quizzes.length ? quizzes.reduce((a, q) => a + q.pct, 0) / quizzes.length : null;
+  const days = daysSince(t.last_active);
+
+  if (!attempts) out.push({ tone: "warn", text: "This student has not answered any questions on the platform yet." });
+  else if (days > RPT.inactiveDays) out.push({ tone: "warn", text: `Has not practised for ${days} days (last active ${shortDate(t.last_active)}).` });
+
+  if (acc !== null && attempts >= RPT.minAttempts) {
+    out.push({ tone: acc >= RPT.strong ? "good" : acc >= RPT.mid ? "info" : "bad", text: `Overall accuracy on the platform is ${Math.round(acc)}% across ${attempts} attempts.` });
+  } else if (attempts) out.push({ tone: "info", text: `Only ${attempts} attempt(s) so far, so the platform data is still too small to judge.` });
+
+  if (strong.length) out.push({ tone: "good", text: `Strengths: ${strong.slice(0, 3).map(x => `${x.name} (${Math.round(x.acc)}%)`).join(", ")}.` });
+  if (weak.length) out.push({ tone: "bad", text: `Needs help with: ${weak.slice(0, 3).map(x => `${x.name} (${Math.round(x.acc)}%)`).join(", ")}. Consider revisiting these topics together.` });
+
+  const stuck = (rep.missed || []).filter(m => Number(m.wrong_count) >= 3 && Number(m.right_count) === 0);
+  if (stuck.length) out.push({ tone: "bad", text: `Stuck on ${stuck.length} question(s) with 3 or more wrong tries and no success, such as "${stuck[0].title}". This may point to a misconception.` });
+
+  if (quizzes.length) {
+    out.push({ tone: qAvg >= RPT.quizWatch ? "good" : qAvg >= RPT.quizLow ? "info" : "bad", text: `Quiz average is ${Math.round(qAvg)}% over ${quizzes.length} quiz(zes).` });
+    if (quizzes.length >= 3) {
+      const last2 = quizzes.slice(-2).reduce((a, q) => a + q.pct, 0) / 2, before = quizzes.slice(0, -2).reduce((a, q) => a + q.pct, 0) / (quizzes.length - 2);
+      if (last2 - before >= 10) out.push({ tone: "good", text: `Quiz marks are improving (latest two average ${Math.round(last2)}%, earlier ${Math.round(before)}%).` });
+      else if (before - last2 >= 10) out.push({ tone: "bad", text: `Quiz marks are dropping (latest two average ${Math.round(last2)}%, earlier ${Math.round(before)}%).` });
+    }
+    const vs = quizzes.filter(q => q.class_avg_pct !== null);
+    if (vs.length) {
+      const diff = vs.reduce((a, q) => a + (q.pct - q.class_avg_pct), 0) / vs.length;
+      if (Math.abs(diff) >= 5) out.push({ tone: diff > 0 ? "good" : "info", text: `On average ${Math.abs(Math.round(diff))} points ${diff > 0 ? "above" : "below"} the class in quizzes.` });
+    }
+  } else out.push({ tone: "info", text: "No quiz marks recorded yet for this student." });
+
+  if (acc !== null && attempts >= RPT.minAttempts && qAvg !== null) {
+    if (acc >= 70 && qAvg < RPT.quizLow) out.push({ tone: "warn", text: "Does well online but lower in quizzes. Worth checking whether they rely on retrying, guessing or help at home, or struggle with timed work." });
+    if (acc < RPT.mid && qAvg >= 70) out.push({ tone: "warn", text: "Does well in quizzes but struggles with platform questions. They may need help reading the picture questions or typing answers." });
+  }
+  return out;
+}
+
+window.openStudentReport = async (id) => {
+  const { data, error } = await supabaseClient.rpc("teacher_student_report", { p_student_id: id });
+  if (error) return showToast(error.message, "error");
+  document.getElementById("reports-overview").classList.add("hidden");
+  const panel = document.getElementById("student-report-panel");
+  panel.classList.remove("hidden");
+  panel.innerHTML = renderStudentReport(data);
+  panel.scrollIntoView({ behavior: "smooth", block: "start" });
+};
+
+function closeStudentReport() {
+  document.getElementById("student-report-panel")?.classList.add("hidden");
+  document.getElementById("reports-overview")?.classList.remove("hidden");
+}
+window.closeStudentReport = closeStudentReport;
+window.printStudentReport = () => { document.body.classList.add("print-report"); window.print(); };
+window.addEventListener("afterprint", () => document.body.classList.remove("print-report"));
+
+function renderStudentReport(rep) {
+  const s = rep.student, t = rep.totals, attempts = Number(t.attempts), correct = Number(t.correct);
+  const acc = attempts ? correct / attempts * 100 : null;
+  const quizzes = (rep.quizzes || []).map(q => ({ ...q, pct: Number(q.pct), class_avg_pct: num(q.class_avg_pct) }));
+  const qAvg = quizzes.length ? quizzes.reduce((a, q) => a + q.pct, 0) / quizzes.length : null;
+  const d = daysSince(t.last_active);
+  const diag = buildDiagnosis(rep);
+  const icon = { good: "✅", bad: "🔴", warn: "⚠️", info: "ℹ️" };
+
+  const topicRows = (rep.topics || []).map(x => {
+    const a = Number(x.attempts), c = Number(x.correct), p = a ? c / a * 100 : 0, enough = a >= RPT.minAttempts;
+    const level = !enough ? "Not enough data" : p >= RPT.strong ? "Strong" : p >= RPT.mid ? "Developing" : "Needs work";
+    return `<tr><td>${escapeHtml(x.icon || "")} ${escapeHtml(x.name)}</td><td>${a}</td><td><div class="acc-cell">${bar(p, enough)}<span>${enough ? Math.round(p) + "%" : "—"}</span></div></td><td>${x.distinct_solved}/${x.distinct_attempted}</td><td>${level}</td></tr>`;
+  }).join("") || `<tr><td colspan="5" class="muted">No answers yet.</td></tr>`;
+
+  const maxWk = Math.max(1, ...(rep.weekly || []).map(w => Number(w.attempts)));
+  const weekly = (rep.weekly || []).length ? `<div class="wk-chart">${rep.weekly.map(w => {
+    const a = Number(w.attempts), c = Number(w.correct);
+    return `<div class="wk" title="${a} attempts, ${c} correct"><span>${a}</span><div class="wk-bar" style="height:${Math.max(6, Math.round(a / maxWk * 70))}px"><i style="height:${a ? Math.round(c / a * 100) : 0}%"></i></div><span>${new Date(w.week).toLocaleDateString([], { day: "numeric", month: "short" })}</span></div>`;
+  }).join("")}</div><p class="muted" style="font-size:0.78rem;">Green = correct answers. Last 8 weeks.</p>` : `<p class="muted">No activity in the last 8 weeks.</p>`;
+
+  const quizRows = quizzes.length ? quizzes.map(q => {
+    const diff = q.class_avg_pct === null ? null : q.pct - q.class_avg_pct;
+    return `<tr><td>${escapeHtml(q.title)}</td><td>${shortDate(q.quiz_date)}</td><td>${fmtNum(q.mark)}/${fmtNum(q.max_mark)}</td><td><strong>${Math.round(q.pct)}%</strong></td><td>${q.class_avg_pct === null ? "—" : Math.round(q.class_avg_pct) + "%"}</td><td>${diff === null ? "—" : `<span style="color:${diff >= 0 ? "var(--emerald)" : "var(--rose)"};font-weight:800;">${diff >= 0 ? "+" : ""}${Math.round(diff)}</span>`}</td></tr>`;
+  }).join("") : `<tr><td colspan="6" class="muted">No quiz marks yet.</td></tr>`;
+
+  const missed = (rep.missed || []).length ? (rep.missed || []).map(m => `<tr><td>${escapeHtml(m.title)}</td><td>${escapeHtml(m.topic_name || "—")}</td><td>${m.wrong_count}</td><td><code>${escapeHtml(fmtAnswer(m.last_wrong_answer))}</code></td><td>${Number(m.right_count) > 0 ? "✅ Solved later" : "❌ Not yet"}</td></tr>`).join("") : `<tr><td colspan="5" class="muted">No wrong answers recorded.</td></tr>`;
+
+  return `
+  <div class="report-actions no-print">
+    <button class="btn btn-outline btn-sm" onclick="closeStudentReport()">← Back to all students</button>
+    <button class="btn btn-primary btn-sm" onclick="printStudentReport()">🖨️ Print / Save as PDF</button>
+  </div>
+  <div class="card report-card">
+    <div class="report-head"><div><h2>${escapeHtml(s.full_name)}</h2><p class="muted">${escapeHtml(s.username || "")} · ${escapeHtml(s.class_name || "No class")} · ${escapeHtml(s.school_name || "")}</p></div>
+      <div class="muted" style="text-align:right;font-size:0.82rem;">Report date<br><strong>${shortDate(new Date().toISOString())}</strong></div></div>
+    <div class="kpi-grid">
+      <div class="kpi"><b>${acc === null ? "—" : Math.round(acc) + "%"}</b><span>Online accuracy</span></div>
+      <div class="kpi"><b>${attempts}</b><span>Attempts</span></div>
+      <div class="kpi"><b>${t.distinct_solved}/${t.distinct_attempted}</b><span>Questions solved</span></div>
+      <div class="kpi"><b>${qAvg === null ? "—" : Math.round(qAvg) + "%"}</b><span>Quiz average</span></div>
+      <div class="kpi"><b>${d === null ? "Never" : d === 0 ? "Today" : d + "d ago"}</b><span>Last active</span></div>
+    </div>
+    <h3>🔎 Diagnosis</h3>
+    <ul class="diagnosis">${diag.map(x => `<li class="${x.tone}">${icon[x.tone]} ${escapeHtml(x.text)}</li>`).join("")}</ul>
+    <p class="muted" style="font-size:0.78rem;">Generated automatically from the student's answers and quiz marks using simple rules. It is a starting point for your own judgement.</p>
+    <h3>📚 By topic</h3>
+    <div class="table-responsive"><table class="data-table"><thead><tr><th>Topic</th><th>Attempts</th><th>Accuracy</th><th>Solved</th><th>Level</th></tr></thead><tbody>${topicRows}</tbody></table></div>
+    <h3>📅 Recent activity</h3>${weekly}
+    <h3>📝 Quiz marks</h3>
+    <div class="table-responsive"><table class="data-table"><thead><tr><th>Quiz</th><th>Date</th><th>Mark</th><th>%</th><th>Class avg</th><th>vs class</th></tr></thead><tbody>${quizRows}</tbody></table></div>
+    <h3>❓ Most-missed questions</h3>
+    <div class="table-responsive"><table class="data-table"><thead><tr><th>Question</th><th>Topic</th><th>Wrong tries</th><th>Last wrong answer</th><th>Now</th></tr></thead><tbody>${missed}</tbody></table></div>
+  </div>`;
+}
+
+document.getElementById("reports-search")?.addEventListener("input", renderReportsTable);
+document.getElementById("export-reports-btn")?.addEventListener("click", () => {
+  if (!rptRows.length) return showToast("Nothing to export.", "error");
+  const rows = rptRows.map(r => ({ Student: r.full_name, Username: r.username || "", Class: r.class_name || "", Attempts: r.attempts, "Accuracy %": r.accuracy === null ? "" : Math.round(r.accuracy), "Questions solved": r.questions_solved, Score: r.score, "Last active": r.last_active ? shortDate(r.last_active) : "Never", "Quizzes marked": r.quiz_count, "Quiz average %": r.quiz_avg_pct === null ? "" : Math.round(r.quiz_avg_pct), Status: r.status.label.replace(/^\S+\s/, "") }));
+  const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows), "Students");
+  XLSX.writeFile(wb, `class-report-${new Date().toISOString().slice(0, 10)}.xlsx`);
+});
