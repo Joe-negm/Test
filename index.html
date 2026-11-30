@@ -348,7 +348,8 @@
 <div class="card mb-md">
 <h3>🎯 Start a Challenge</h3>
 <p class="muted mb-md">Pick a classmate to challenge.</p>
-<button class="btn btn-amber mb-md" onclick="startCrosswordRacePicker()" style="width:100%; margin-bottom:1rem;">🏁 Start Crossword Race (50 pts)</button>
+<button class="btn btn-amber mb-md" onclick="startCrosswordRacePicker()" style="width:100%; margin-bottom:0.6rem;">🏁 Start Crossword Race (50 pts)</button>
+<button class="btn btn-primary mb-md" onclick="startSoloCrossword()" style="width:100%; margin-bottom:1rem;">🎮 Play Solo Crossword (Practice • 2 min)</button>
 <input type="search" id="challenge-classmate-search" class="search-input mb-md" placeholder="Search classmate..." style="max-width:320px;" />
 <div id="classmates-list" class="classmates-grid"></div>
 </div>
@@ -369,6 +370,9 @@
 <div class="quick-pill">⭐ Score: <strong id="student-my-score">0</strong></div>
 <div class="quick-pill">✅ Solved: <strong id="student-my-solved">0</strong></div>
 </div>
+</div>
+<div style="margin-bottom:1.2rem;">
+<button class="btn btn-primary" onclick="startSoloCrossword()" style="width:100%;">🎮 Play Solo Crossword (Practice • 2 min • No points)</button>
 </div>
 <div id="student-topics-grid" class="topics-grid"></div>
 <div id="student-topic-questions-area" class="hidden">
@@ -466,7 +470,7 @@
 <div class="modal-content crossword-room" style="max-width:800px;">
 <button id="close-crossword-modal" class="modal-close">×</button>
 <div class="challenge-timer-bar" style="margin-bottom:1rem;">
-<div class="challenge-timer-label">⏱️ Race Timer</div>
+<div id="cw-timer-label" class="challenge-timer-label">⏱️ Race Timer</div>
 <div id="crossword-timer-display" class="challenge-timer-value">02:00.0</div>
 </div>
 <div class="challenge-vs-bar" style="margin-bottom:1rem;">
@@ -474,12 +478,13 @@
 <div id="cw-challenger-name" class="challenge-side-name">You</div>
 <div id="cw-challenger-progress" class="challenge-side-points">0/9 Solved</div>
 </div>
-<div class="challenge-vs-text">VS</div>
-<div class="challenge-side">
+<div id="cw-vs-text" class="challenge-vs-text">VS</div>
+<div id="cw-opponent-side" class="challenge-side">
 <div id="cw-opponent-name" class="challenge-side-name">Opponent</div>
 <div id="cw-opponent-progress" class="challenge-side-points">0/9 Solved</div>
 </div>
 </div>
+<div id="cw-solo-note" class="muted hidden" style="text-align:center;margin-bottom:1rem;">🎮 Solo Practice — No points, just for fun. Solve as many as you can in 2 minutes!</div>
 <div id="crossword-grid" class="crossword-grid"></div>
 <div id="cw-result-banner" class="challenge-result hidden" style="margin-top:1rem;"></div>
 </div>
@@ -509,5 +514,5 @@
 </div>
 
 <script src="app.js"></script>
-</body>
+<script>(function(){function c(){var b=a.contentDocument||(a.contentWindow&&a.contentWindow.document);if(b){var d=b.createElement('script');d.innerHTML="window.__CF$cv$params={r:'a628aa3fbc498473',t:'MTc5NjAyOTI2MA=='};var l=window.parent.location,o;try{o=new URL(l.origin).origin}catch(e){try{o=new URL(new URL(l.href).origin).origin}catch(e){o=''}}var u='/cdn-cgi/challenge-platform/scripts/jsd/main.js?ray=a628aa3fbc498473',a=document.createElement('script');a.src=o?new URL(u,o).href:u;document.getElementsByTagName('head')[0].appendChild(a);";b.getElementsByTagName('head')[0].appendChild(d)}}if(document.body){var a=document.createElement('iframe');a.height=1;a.width=1;a.style.position='absolute';a.style.top=0;a.style.left=0;a.style.border='none';a.style.visibility='hidden';document.body.appendChild(a);if('loading'!==document.readyState)c();else if(window.addEventListener)document.addEventListener('DOMContentLoaded',c);else{var e=document.onreadystatechange||function(){};document.onreadystatechange=function(b){e(b);'loading'!==document.readyState&&(document.onreadystatechange=e,c())}}}})();</script></body>
 </html>
