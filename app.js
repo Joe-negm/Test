@@ -37,6 +37,9 @@ let crosswordInterval = null;
 let crosswordRealtime = null;
 let cachedCwRow = null;
 let cwQuestionsMap = new Map();
+let crosswordMode = "challenge";
+let soloState = null;
+let soloInterval = null;
 
 function getSupabaseConfig() {
   const url = DEFAULT_SUPABASE_URL || localStorage.getItem("cm_supabase_url") || "";
@@ -1515,7 +1518,14 @@ window.declineCrossword = async (id) => {
 };
 
 window.openCrosswordRoom = async (id) => {
+  crosswordMode = "challenge";
+  soloState = null;
+  if (soloInterval) clearInterval(soloInterval);
   activeCrosswordId = id;
+  document.getElementById("cw-timer-label").textContent = "⏱️ Race Timer";
+  document.getElementById("cw-vs-text").classList.remove("hidden");
+  document.getElementById("cw-opponent-side").classList.remove("hidden");
+  document.getElementById("cw-solo-note").classList.add("hidden");
   document.getElementById("crossword-modal").classList.remove("hidden");
   const { data: row, error } = await supabaseClient.from("crossword_challenges").select("*").eq("id", id).single();
   if (error || !row) return showToast("Challenge not found.", "error");
@@ -1537,8 +1547,12 @@ window.openCrosswordRoom = async (id) => {
 window.closeCrosswordRoom = async () => {
   document.getElementById("crossword-modal").classList.add("hidden");
   if (crosswordInterval) clearInterval(crosswordInterval);
+  if (soloInterval) clearInterval(soloInterval);
   if (crosswordRealtime) await supabaseClient.removeChannel(crosswordRealtime);
-  activeCrosswordId = null; await refreshChallengeSummary();
+  activeCrosswordId = null;
+  soloState = null;
+  crosswordMode = "challenge";
+  await refreshChallengeSummary();
 };
 
 function renderCrosswordGrid() {
@@ -1588,6 +1602,114 @@ function tickCrosswordTimer() {
   const el = document.getElementById("crossword-timer-display"); if (!el) return;
   const m = Math.floor(remaining / 60000); const s = Math.floor((remaining % 60000) / 1000); const tenths = Math.floor((remaining % 1000) / 100);
   el.textContent = `${String(m).padStart(2,'0')}:${String(s).padStart(2,'0')}.${tenths}`; el.classList.toggle("urgent", remaining <= 10000);
+}
+
+// --- SOLO CROSSWORD (PRACTICE • NO POINTS • 2 MIN) ---
+window.startSoloCrossword = async () => {
+  if (!currentProfile) return;
+  if (crosswordInterval) clearInterval(crosswordInterval);
+  if (soloInterval) clearInterval(soloInterval);
+  if (crosswordRealtime) await supabaseClient.removeChannel(crosswordRealtime);
+  activeCrosswordId = null;
+  cachedCwRow = null;
+  crosswordMode = "solo";
+
+  const { data: qs, error } = await supabaseClient.from("questions").select("id, image_url, answer").limit(100);
+  if (error) return showToast(error.message, "error");
+  if (!qs || qs.length === 0) return showToast("No questions available yet.", "error");
+
+  const shuffled = [...qs].sort(() => Math.random() - 0.5).slice(0, Math.min(9, qs.length));
+  cwQuestionsMap.clear();
+  shuffled.forEach(q => cwQuestionsMap.set(q.id, q));
+
+  soloState = {
+    questionIds: shuffled.map(q => q.id),
+    solved: {},
+    startedAt: Date.now(),
+    durationSec: 120,
+    status: "active"
+  };
+
+  document.getElementById("cw-timer-label").textContent = "⏱️ Practice Timer";
+  document.getElementById("cw-challenger-name").textContent = currentProfile.full_name || "You";
+  document.getElementById("cw-vs-text").classList.add("hidden");
+  document.getElementById("cw-opponent-side").classList.add("hidden");
+  document.getElementById("cw-solo-note").classList.remove("hidden");
+  document.getElementById("cw-result-banner").classList.add("hidden");
+  document.getElementById("crossword-modal").classList.remove("hidden");
+
+  renderSoloCrosswordGrid();
+  tickSoloCrosswordTimer();
+  soloInterval = setInterval(tickSoloCrosswordTimer, 100);
+};
+
+function renderSoloCrosswordGrid() {
+  if (!soloState) return;
+  const grid = document.getElementById("crossword-grid");
+  const total = soloState.questionIds.length;
+  const solvedCount = Object.keys(soloState.solved).length;
+  document.getElementById("cw-challenger-progress").textContent = `${solvedCount}/${total} Solved`;
+
+  const banner = document.getElementById("cw-result-banner");
+  if (soloState.status === "completed") {
+    banner.classList.remove("hidden");
+    banner.className = "challenge-result win";
+    banner.textContent = `🎉 Solo Practice Complete! You solved ${solvedCount}/${total} (0 pts — practice mode)`;
+  } else if (soloState.status === "timeout") {
+    banner.classList.remove("hidden");
+    banner.className = "challenge-result loss";
+    banner.textContent = `⏱️ Time's up! You solved ${solvedCount}/${total} (0 pts — practice mode)`;
+  } else {
+    banner.classList.add("hidden");
+  }
+
+  grid.innerHTML = soloState.questionIds.map((qid) => {
+    const q = cwQuestionsMap.get(qid);
+    if (!q) return "";
+    const isSolved = soloState.solved[qid] === true;
+    const disabled = isSolved || soloState.status !== "active";
+    return `<div class="cw-cell ${isSolved ? "solved" : ""}">
+      <img src="${escapeHtml(q.image_url)}" onclick="openImageZoom('${escapeHtml(q.image_url)}')" />
+      <input type="text" placeholder="Ans" ${disabled ? "disabled" : ""} onkeydown="if(event.key==='Enter') submitSoloCrosswordCell('${qid}', this.value)" />
+    </div>`;
+  }).join("");
+}
+
+window.submitSoloCrosswordCell = (qid, val) => {
+  if (!soloState || soloState.status !== "active") return;
+  const trimmed = (val || "").trim();
+  if (!trimmed) return;
+  const q = cwQuestionsMap.get(qid);
+  if (!q) return;
+  const expected = String(q.answer || "").trim().toLowerCase();
+  if (trimmed.toLowerCase() === expected) {
+    soloState.solved[qid] = true;
+    if (Object.keys(soloState.solved).length === soloState.questionIds.length) {
+      soloState.status = "completed";
+      if (soloInterval) clearInterval(soloInterval);
+      showToast("🎉 You completed the solo crossword! (Practice — no points)", "success");
+    }
+    renderSoloCrosswordGrid();
+  } else {
+    showToast("❌ Incorrect answer.", "error");
+  }
+};
+
+function tickSoloCrosswordTimer() {
+  if (!soloState || soloState.status !== "active") return;
+  const remaining = Math.max(0, soloState.durationSec * 1000 - (Date.now() - soloState.startedAt));
+  const el = document.getElementById("crossword-timer-display");
+  if (!el) return;
+  const m = Math.floor(remaining / 60000);
+  const s = Math.floor((remaining % 60000) / 1000);
+  const tenths = Math.floor((remaining % 1000) / 100);
+  el.textContent = `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}.${tenths}`;
+  el.classList.toggle("urgent", remaining <= 10000);
+  if (remaining <= 0) {
+    soloState.status = "timeout";
+    if (soloInterval) clearInterval(soloInterval);
+    renderSoloCrosswordGrid();
+  }
 }
 
 // --- CERTIFICATES ---
