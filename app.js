@@ -86,8 +86,16 @@ function daysLeftInTrial(t) {
 }
 // Students with equal scores share a place (1,1,2,3...). List must be sorted by score, high to low.
 function assignPlaces(list, key = "score") {
-  let place = 0, prev;
-  const out = list.map(s => { if (s[key] !== prev) { place++; prev = s[key]; } return { ...s, rank: place }; });
+  const sorted = [...list].sort((a, b) => (b.score || 0) - (a.score || 0) || (b.questions_solved || 0) - (a.questions_solved || 0));
+  let place = 0, prevScore, prevSolved;
+  const out = sorted.map(s => {
+    if (s.score !== prevScore || s.questions_solved !== prevSolved) {
+      place++;
+      prevScore = s.score;
+      prevSolved = s.questions_solved;
+    }
+    return { ...s, rank: place };
+  });
   const counts = {}; out.forEach(s => counts[s.rank] = (counts[s.rank] || 0) + 1);
   return out.map(s => ({ ...s, tied: counts[s.rank] > 1 }));
 }
@@ -1627,7 +1635,8 @@ function drawCertificatePDF(cert) {
 async function exportClassDashboardExcel() {
   if (!teacherStudentsCache.length) return showToast("No students.", "error");
   try {
-    const rows = teacherStudentsCache.map((s, i) => ({ Rank: i + 1, Student: s.full_name, Username: s.username || "", School: s.school_name || "", "Questions Solved": s.questions_solved, Score: s.score }));
+    const ranked = assignPlaces(teacherStudentsCache);
+    const rows = ranked.map(s => ({ Rank: s.rank, Student: s.full_name, Username: s.username || "", School: s.school_name || "", "Questions Solved": s.questions_solved, Score: s.score }));
     const ws = XLSX.utils.json_to_sheet(rows); ws["!cols"] = [{ wch: 6 }, { wch: 26 }, { wch: 18 }, { wch: 28 }, { wch: 16 }, { wch: 10 }];
     const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, "Class Dashboard");
     XLSX.writeFile(wb, `class-dashboard-${currentProfile.school_name || "class"}-${new Date().toISOString().slice(0, 10)}.xlsx`);
@@ -1641,7 +1650,8 @@ async function exportClassDashboardPDF() {
     doc.setFont("helvetica", "bold"); doc.setFontSize(18); doc.setTextColor(15, 41, 66); doc.text("Class Dashboard", 14, 20);
     doc.setFont("helvetica", "normal"); doc.setFontSize(10); doc.setTextColor(100, 116, 139); doc.text(`Teacher: ${currentProfile.full_name}`, 14, 28);
     doc.text(`School: ${currentProfile.school_name || "—"}`, 14, 33); doc.text(`Generated: ${new Date().toLocaleString()}`, 14, 38);
-    const body = teacherStudentsCache.map((s, i) => [i + 1, s.full_name, s.username || "", s.school_name || "", s.questions_solved, s.score]);
+    const ranked = assignPlaces(teacherStudentsCache);
+    const body = ranked.map(s => [s.rank, s.full_name, s.username || "", s.school_name || "", s.questions_solved, s.score]);
     doc.autoTable({ startY: 46, head: [["Rank", "Student", "Username", "School", "Solved", "Score"]], body, theme: "grid", headStyles: { fillColor: [15, 41, 66], textColor: 255, fontStyle: "bold" }, styles: { fontSize: 9, cellPadding: 2 } });
     doc.save(`class-dashboard-${currentProfile.school_name || "class"}-${new Date().toISOString().slice(0, 10)}.pdf`);
     showToast("PDF downloaded.", "success");
@@ -1924,7 +1934,8 @@ function renderReportsTable() {
   tbody.innerHTML = rows.map(r => {
     const d = daysSince(r.last_active);
     return `<tr>
-      <td><strong>${escapeHtml(r.full_name)}</strong><br><small class="muted">${escapeHtml(r.username || "")}</small></td>
+      <td><strong>${escapeHtml(r.full_name)}</strong>
+<small class="muted">${escapeHtml(r.username || "")}</small></td>
       <td>${escapeHtml(r.class_name || "—")}</td>
       <td>${r.attempts}</td>
       <td>${r.accuracy === null ? "—" : `<div class="acc-cell">${bar(r.accuracy, r.attempts >= RPT.minAttempts)}<span>${Math.round(r.accuracy)}%</span></div>`}</td>
@@ -2033,7 +2044,8 @@ function renderStudentReport(rep) {
   </div>
   <div class="card report-card">
     <div class="report-head"><div><h2>${escapeHtml(s.full_name)}</h2><p class="muted">${escapeHtml(s.username || "")} · ${escapeHtml(s.class_name || "No class")} · ${escapeHtml(s.school_name || "")}</p></div>
-      <div class="muted" style="text-align:right;font-size:0.82rem;">Report date<br><strong>${shortDate(new Date().toISOString())}</strong></div></div>
+      <div class="muted" style="text-align:right;font-size:0.82rem;">Report date
+<strong>${shortDate(new Date().toISOString())}</strong></div></div>
     <div class="kpi-grid">
       <div class="kpi"><b>${acc === null ? "—" : Math.round(acc) + "%"}</b><span>Online accuracy</span></div>
       <div class="kpi"><b>${attempts}</b><span>Attempts</span></div>
